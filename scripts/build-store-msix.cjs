@@ -25,7 +25,6 @@ const env = {
   VAST_UPDATE_ENABLED: '0',
   VAST_RELEASE_CHANNEL: development ? 'dev' : (process.env.VAST_RELEASE_CHANNEL || 'stable'),
   VAST_PRIVATE_BUILD: development ? '1' : '0',
-  VAST_OBFUSCATE: development ? '0' : '1',
   VAST_RELAY_ENVIRONMENT: development ? (process.env.VAST_RELAY_ENVIRONMENT || 'staging') : 'production',
   VAST_RELAY_ENABLED: process.env.VAST_RELAY_ENABLED || '1',
   CSC_IDENTITY_AUTO_DISCOVERY: 'false'
@@ -75,9 +74,7 @@ if (!development) {
 }
 run(process.execPath, ['scripts/build-app.cjs'])
 if (!development) {
-  run(process.execPath, ['scripts/obfuscate-build.cjs'])
   run(process.execPath, ['scripts/check-performance-budget.cjs'])
-  run(process.execPath, ['scripts/write-release-build-metadata.cjs'])
 }
 run(process.execPath, [
   require.resolve('electron-builder/cli.js'), '--dir', '--win', '--x64', '--config', 'scripts/electron-builder-store.cjs'

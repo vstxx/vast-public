@@ -1,4 +1,6 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, screen, webContents, type IpcMainInvokeEvent } from 'electron/main'
+import { closeGuestWithUnload } from './unload-guard'
+import { stopGuestCapture } from './guest-runtime-events'
 import { writeFile, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type {
@@ -9,7 +11,8 @@ import type {
 } from '../shared/types'
 import { getDefaultBrowserStatus, openDefaultBrowserSettings } from './default-browser'
 import type { ImportCoordinator } from './import/import-coordinator'
-import { commitImportData, recordImportExtensionResult } from './storage'
+import { clearHistory, commitImportData, commitRendererProfileMutation, mutateProfileData, recordImportExtensionResult } from './storage'
+import { profileGeneration } from '../shared/profile-mutations'
 import type { BrowserImportCommitRequest, BrowserImportExtensionConfirmRequest, BrowserImportPrepareRequest } from '../shared/browser-import'
 import { takeExtensionDocumentRules } from './extensions/extension-network-bridge'
 import { guestDocumentStartResponse } from './guest-document-start'
@@ -20,7 +23,7 @@ import {
   isSafeWebUrl,
   openExternalUrl,
   privacyDocumentScriptForWebContents,
-  undecidedPermissionsForWebContents,
+  permissionStatesForGuest,
   spoofingDocumentConfigForWebContents,
   requestOAuthExternalFallback
 } from './sessions'
@@ -31,20 +34,19 @@ import {
   listStorageBackups,
   loadData,
   replaceDataFromImport,
-  saveData,
   saveRendererData,
   scrubHistoryFromStorageBackups,
   storagePath
 } from './storage'
 import { resolveRendererPrompt, showRendererNotification } from './ui-bridge'
+import { previewPickerTab } from './screen-share-sources'
+import { registerPasswordsIpc } from './ipc/passwords'
+import type { PasswordManager } from './passwords/password-manager'
 import { redactedBuildDiagnostics } from './build-info'
 import type { VastRelayService } from './relay/service'
 import { isSafeDownloadUrl, isTrustedRendererUrl as rendererUrlIsTrusted } from './ipc-security'
 import {
-  chooseAndMigrateDataDirectory,
-  exportFullVastData,
   getDataPathInfo,
-  importFullVastData,
   openCurrentDataFolder,
   vastDataPath
 } from './data-path'
@@ -65,6 +67,8 @@ import { registerNewTabBackgroundIpc } from './ipc/new-tab-background'
 import { registerVisualProfilesIpc } from './ipc/visual-profiles'
 import { registerNoticesIpc } from './ipc/notices'
 import { registerPdfIpc } from './ipc/pdf'
+import { registerLocalFilesIpc } from './ipc/local-files'
+import { registerPageCommandsIpc } from './ipc/page-commands'
 import { registerPrivacyIpc } from './ipc/privacy'
 import { isChromeWebStoreNavigationEnabled } from '../shared/top-level-navigation-policy'
 import { assertGuestOwnedBySender } from './ipc/guest-ownership'
@@ -145,6 +149,7 @@ export interface IpcServices {
   extensionManager?: ExtensionManager
   storageDataForRenderer?: (data: PersistedData) => PersistedData
   prepareStorageSave?: (current: PersistedData, incoming: PersistedData) => PersistedData
+  passwordManager?: PasswordManager
 }
 
 export type TrustedIpcHandlerRegistrar = <TArgs extends unknown[]>(
@@ -159,7 +164,7 @@ let ipcRegistered = false
 export function setupIpc(services: IpcServices = {}): void {
   if (ipcRegistered) throw new Error('Vast IPC handlers must be registered exactly once.')
   ipcRegistered = true
-  const { onDataSaved, onDetachTab, featureRegistrars = [], relayService, extensionManager, storageDataForRenderer, prepareStorageSave } = services
+  const { onDataSaved, onDetachTab, featureRegistrars = [], relayService, extensionManager, storageDataForRenderer, prepareStorageSave, passwordManager } = services
   let importCoordinatorPromise: Promise<ImportCoordinator> | undefined
   const importCoordinator = (): Promise<ImportCoordinator> => {
     importCoordinatorPromise ??= Promise.all([
@@ -191,7 +196,7 @@ export function setupIpc(services: IpcServices = {}): void {
       },
       spoofingConfig: spoofingDocumentConfigForWebContents,
       privacyScript: privacyDocumentScriptForWebContents,
-      undecidedPermissions: undecidedPermissionsForWebContents,
+      permissionStates: permissionStatesForGuest,
       documentRulesAllowed: extensionDocumentRulesAllowed,
       takeDocumentRules: takeExtensionDocumentRules
     })
@@ -220,10 +225,8 @@ export function setupIpc(services: IpcServices = {}): void {
   const persistRendererData = async (data: PersistedData): Promise<{ ok: true } | { ok: false; error: string }> => {
     try {
       if (!isPersistedData(data)) throw new Error('Invalid storage payload.')
-      const current = await loadData()
-      const next = prepareStorageSave?.(current, data) ?? data
-      await saveRendererData(next)
-      onDataSaved?.(next)
+      const saved = await saveRendererData(data, prepareStorageSave)
+      onDataSaved?.(saved)
       return ok()
     } catch (error) {
       return fail(error)
@@ -233,6 +236,25 @@ export function setupIpc(services: IpcServices = {}): void {
   handle('vast:storage:load', async () => {
     const data = await loadData()
     return storageDataForRenderer?.(data) ?? data
+  })
+  handle('vast:storage:startup', async () => {
+    const profile = await loadData()
+    const data = { ...profile, notes: [], macroLogs: [], sessionSnapshots: [] }
+    return storageDataForRenderer?.(data) ?? data
+  })
+  handle('vast:storage:deferred', async () => {
+    const profile = await loadData()
+    const { notes, macroLogs, sessionSnapshots } = profile
+    return { generation: profileGeneration(profile), data: { notes, macroLogs, sessionSnapshots } }
+  })
+  handle('vast:storage:commit', async (_event, change: unknown) => {
+    try {
+      const saved = await commitRendererProfileMutation(change, prepareStorageSave)
+      onDataSaved?.(saved)
+      return ok()
+    } catch (error) {
+      return fail(error)
+    }
   })
   handle('vast:app:cws-navigation-status', () => ({ enabled: isChromeWebStoreNavigationEnabled() }))
   for (const registerFeature of featureRegistrars) registerFeature(handle)
@@ -244,6 +266,13 @@ export function setupIpc(services: IpcServices = {}): void {
   handle('vast:storage:scrub-history-backups', async () => {
     try {
       return { ok: true as const, ...(await scrubHistoryFromStorageBackups()) }
+    } catch (error) {
+      return fail(error)
+    }
+  })
+  handle('vast:storage:clear-history', async () => {
+    try {
+      return { ok: true as const, ...(await clearHistory()) }
     } catch (error) {
       return fail(error)
     }
@@ -312,7 +341,7 @@ export function setupIpc(services: IpcServices = {}): void {
 
   handle('vast:data-path:change', async (event) => {
     try {
-      return await chooseAndMigrateDataDirectory(senderWindowFor(event))
+      return await (await import('./data-path-migration')).chooseAndMigrateDataDirectory(senderWindowFor(event))
     } catch (error) {
       return fail(error)
     }
@@ -362,7 +391,10 @@ export function setupIpc(services: IpcServices = {}): void {
     return relayService.performAction(presentationId)
   })
   registerPdfIpc(handle, senderWindowFor, resolveTrustedGuestWebContents, showRendererNotification)
+  registerLocalFilesIpc(handle, senderWindowFor)
+  registerPageCommandsIpc(handle, senderWindowFor, resolveTrustedGuestWebContents, showRendererNotification)
   registerPrivacyIpc(handle, resolveTrustedGuestWebContents)
+  if (passwordManager) registerPasswordsIpc(handle, senderWindowFor, passwordManager)
 
   handle('vast:updater:install', async () => {
     try {
@@ -438,50 +470,62 @@ export function setupIpc(services: IpcServices = {}): void {
         throw new Error('Detached tab is missing source identifiers.')
       }
 
-      const data = await loadData()
-      const workspace = data.workspaces.find((item) => item.id === payload.sourceWorkspaceId)
-      if (!workspace || workspace.isPrivate) {
-        // Detached tabs from deleted or private workspaces are intentionally not persisted.
-        return ok()
-      }
+      const { sourceTabId, sourceWorkspaceId } = payload
+      const next = await mutateProfileData((data) => {
+        const workspace = data.workspaces.find((item) => item.id === sourceWorkspaceId)
+        if (!workspace || workspace.isPrivate || workspace.identity?.sessionMode === 'ephemeral') {
+          // Detached tabs from deleted or private workspaces are intentionally not persisted.
+          return data
+        }
 
-      const now = Date.now()
-      const existing = data.tabs.find((tab) => tab.id === payload.sourceTabId)
-      const groupId = payload.sourceGroupId &&
-        data.tabGroups.some((group) => group.id === payload.sourceGroupId && group.workspaceId === workspace.id)
-        ? payload.sourceGroupId
-        : undefined
-      const tab: Tab = {
-        id: payload.sourceTabId,
-        workspaceId: workspace.id,
-        groupId,
-        title: payload.title || existing?.title || payload.url,
-        url: payload.url,
-        displayUrl: payload.url,
-        favicon: payload.favicon,
-        pinned: existing?.pinned ?? false,
-        muted: payload.muted,
-        status: 'idle',
-        lifecycle: 'active',
-        progress: 0,
-        canGoBack: false,
-        canGoForward: false,
-        zoom: payload.zoom ?? existing?.zoom ?? 1,
-        lastAccessedAt: now,
-        createdAt: existing?.createdAt ?? now
-      }
-      const next: PersistedData = {
-        ...data,
-        workspaces: data.workspaces.map((item) =>
-          item.id === workspace.id ? { ...item, activeTabId: tab.id, updatedAt: now } : item
-        ),
-        tabs: [...data.tabs.filter((item) => item.id !== tab.id), tab],
-        recentlyClosedTabs: data.recentlyClosedTabs.filter((item) => item.id !== tab.id)
-      }
-      await saveData(next)
+        const now = Date.now()
+        const existing = data.tabs.find((tab) => tab.id === sourceTabId)
+        const groupId = payload.sourceGroupId &&
+          data.tabGroups.some((group) => group.id === payload.sourceGroupId && group.workspaceId === workspace.id)
+          ? payload.sourceGroupId
+          : undefined
+        const tab: Tab = {
+          id: sourceTabId,
+          workspaceId: workspace.id,
+          groupId,
+          title: payload.title || existing?.title || payload.url,
+          url: payload.url,
+          displayUrl: payload.url,
+          favicon: payload.favicon,
+          pinned: existing?.pinned ?? false,
+          muted: payload.muted,
+          status: 'idle',
+          lifecycle: 'active',
+          progress: 0,
+          canGoBack: false,
+          canGoForward: false,
+          zoom: payload.zoom ?? existing?.zoom ?? 1,
+          lastAccessedAt: now,
+          createdAt: existing?.createdAt ?? now
+        }
+        return {
+          ...data,
+          workspaces: data.workspaces.map((item) =>
+            item.id === workspace.id ? { ...item, activeTabId: tab.id, updatedAt: now } : item
+          ),
+          tabs: [...data.tabs.filter((item) => item.id !== tab.id), tab],
+          recentlyClosedTabs: data.recentlyClosedTabs.filter((item) => item.id !== tab.id)
+        }
+      })
       onDataSaved?.(next)
       windowRegistry.broadcast('vast:settings-saved')
       return ok()
+    } catch (error) {
+      return fail(error)
+    }
+  })
+
+  // Only Vast's own window reaches this (pages have no route to it); the
+  // omnibox asks when the person right-clicks it.
+  handle('vast:browser:read-clipboard-text', async (event) => {
+    try {
+      senderWindowFor(event)
+      return { ok: true, text: (await clipboard.readText()).slice(0, 2 * 1024 * 1024) }
     } catch (error) {
       return fail(error)
     }
@@ -542,12 +586,23 @@ export function setupIpc(services: IpcServices = {}): void {
     }
   })
 
-  handle('vast:ui:resolve-prompt', async (event, promptId: string, actionId: string) => {
+  handle('vast:ui:resolve-prompt', async (event, promptId: string, actionId: string, value?: unknown) => {
     try {
       if (typeof promptId !== 'string' || !promptId) throw new Error('Invalid prompt id.')
       if (typeof actionId !== 'string' || !actionId) throw new Error('Invalid prompt action.')
-      if (!resolveRendererPrompt(event.sender, promptId, actionId)) throw new Error('Prompt is no longer active for this window.')
+      if (value !== undefined && (typeof value !== 'string' || value.length > 100_000)) throw new Error('Invalid prompt value.')
+      if (!resolveRendererPrompt(event.sender, promptId, actionId, value as string | undefined)) throw new Error('Prompt is no longer active for this window.')
       return ok()
+    } catch (error) {
+      return fail(error)
+    }
+  })
+
+  handle('vast:ui:screen-share-preview', async (event, promptId: string, sourceId: string) => {
+    try {
+      if (typeof promptId !== 'string' || !promptId) throw new Error('Invalid prompt id.')
+      if (typeof sourceId !== 'string') throw new Error('Invalid screen-share source.')
+      return { ok: true, dataUrl: await previewPickerTab(event.sender, promptId, sourceId) }
     } catch (error) {
       return fail(error)
     }
@@ -558,6 +613,27 @@ export function setupIpc(services: IpcServices = {}): void {
       if (typeof requestId !== 'string' || !requestId) throw new Error('Invalid external app request id.')
       if (typeof allow !== 'boolean') throw new Error('Invalid external app decision.')
       await resolveExternalProtocolOpen(event.sender, requestId, allow)
+      return ok()
+    } catch (error) {
+      return fail(error)
+    }
+  })
+
+  // Closing a tab runs the page's beforeunload first, as in Chrome.
+  handle('vast:browser:close-guest', async (event, webContentsId: number) => {
+    try {
+      const target = resolveTrustedGuestWebContents(event.sender, webContentsId)
+      return { ok: true, closed: await closeGuestWithUnload(target) }
+    } catch (error) {
+      // A guest that is already gone closes.
+      return { ...fail(error), closed: true }
+    }
+  })
+
+  // The tab's capture indicator: end the page's camera, microphone and screen capture.
+  handle('vast:browser:stop-capture', async (event, webContentsId: number) => {
+    try {
+      stopGuestCapture(resolveTrustedGuestWebContents(event.sender, webContentsId))
       return ok()
     } catch (error) {
       return fail(error)
@@ -634,7 +710,7 @@ export function setupIpc(services: IpcServices = {}): void {
 
   handle('vast:storage:export-full', async (event) => {
     try {
-      return await exportFullVastData(senderWindowFor(event))
+      return await (await import('./data-path-migration')).exportFullVastData(senderWindowFor(event))
     } catch (error) {
       return fail(error)
     }
@@ -642,11 +718,13 @@ export function setupIpc(services: IpcServices = {}): void {
 
   handle('vast:storage:import-full', async (event) => {
     try {
-      return await importFullVastData(senderWindowFor(event))
+      return await (await import('./data-path-migration')).importFullVastData(senderWindowFor(event))
     } catch (error) {
       return fail(error)
     }
   })
+
+  handle('vast:storage:cancel-full-backup', async (event) => (await import('./data-path-migration')).cancelFullBackup(senderWindowFor(event)))
 
   handle('vast:app:diagnostics', async () => {
     const includePaths = !app.isPackaged || process.env.VAST_DIAGNOSTICS_INCLUDE_PATHS === '1'

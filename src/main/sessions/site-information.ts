@@ -1,5 +1,8 @@
 import { webContents } from 'electron/main'
 import type { BrowserSettings, SiteInformation } from '../../shared/types'
+import { certificateInformationFor, lastCertificateErrorFor, securityLevelFor } from '../connection-security'
+import { fileAccessSummary, privateDecisionsFor, visitGrantsFor } from '../permissions/site-permissions'
+import { isDurableSession } from '../session-persistence'
 
 interface SiteInformationDependencies {
   blockedCountsFor: (webContentsId: number) => { trackers: number }
@@ -14,6 +17,7 @@ function internalSiteInformation(url: string): SiteInformation {
     url,
     secure: false,
     certificateStatus: 'not-applicable',
+    security: 'neutral',
     cookieCount: 0,
     serviceWorkerCount: 0,
     storage: { cookies: 0, localStorageEntries: 0, indexedDBDatabases: 0, serviceWorkers: 0 },
@@ -74,13 +78,28 @@ export async function inspectSiteInformation(
       return false
     }
   }).length
+  const security = securityLevelFor(contents)
+  const certificate = security === 'secure' ? certificateInformationFor(contents) : undefined
+  const durable = isDurableSession(contents.session)
   return {
     kind: 'web',
     url: actualUrl,
     origin: parsed.origin,
     hostname: parsed.hostname,
-    secure: parsed.protocol === 'https:',
-    certificateStatus: parsed.protocol === 'https:' ? 'validated-by-chromium' : 'not-secure',
+    // Secure only when the committed https document loaded without an error.
+    secure: security === 'secure',
+    certificateStatus: security === 'error'
+      ? 'error'
+      // Vast never overrides certificate errors, so a committed https page
+      // passed Chromium's verification even when details were not recorded
+      // (a reused connection skips re-verification).
+      : security === 'secure' ? 'verified' : 'not-secure',
+    security,
+    ...(certificate ? { certificate } : {}),
+    ...(security === 'error' && lastCertificateErrorFor(contents) ? { certificateError: lastCertificateErrorFor(contents) } : {}),
+    ...(durable ? {} : { privateSession: true, privatePermissions: privateDecisionsFor(contents.session, parsed.origin) }),
+    visitPermissions: visitGrantsFor(contents),
+    fileAccess: fileAccessSummary(contents.session, parsed.origin),
     cookieCount: cookies.length,
     serviceWorkerCount: Math.max(serviceWorkerCount, pageStorage.serviceWorkerRegistrations),
     storage: {

@@ -1,4 +1,4 @@
-// Builds the Linux x64 AppImage on Linux: the same obfuscated app build and
+// Builds the Linux x64 AppImage on Linux: the same minified app build and
 // release metadata as the Windows release, packaged with the npm Electron.
 //   node scripts/build-linux-appimage.cjs                 full build
 //   node scripts/build-linux-appimage.cjs --package-only --version 0.0.1 --output <dir>
@@ -23,7 +23,6 @@ const env = {
   VAST_RELEASE_CHANNEL: process.env.VAST_RELEASE_CHANNEL || 'stable',
   VAST_PRIVATE_BUILD: process.env.VAST_PRIVATE_BUILD || '0',
   VAST_UPDATE_ENABLED: process.env.VAST_UPDATE_ENABLED || '1',
-  VAST_OBFUSCATE: process.env.VAST_OBFUSCATE || '1'
 }
 
 function run(command, commandArgs) {
@@ -34,7 +33,7 @@ function run(command, commandArgs) {
 
 if (!packageOnly) {
   run('npm', ['run', 'license:gpl:check'])
-  run('npm', ['run', 'build:obfuscated'])
+  run('npm', ['run', 'build:release'])
   run('node', ['scripts/write-release-build-metadata.cjs'])
 }
 

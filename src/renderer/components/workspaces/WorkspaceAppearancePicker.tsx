@@ -31,7 +31,7 @@ export function WorkspaceAppearancePicker({ workspaceId, icon, color, onChange, 
       data-testid="workspace-appearance-picker"
       data-workspace-id={workspaceId}
     >
-      <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-white/40">Icon</div>
+      <div className="mb-1.5 text-xs font-semibold text-white/40">Icon</div>
       <div className={`grid gap-1 ${compact ? 'grid-cols-6' : 'grid-cols-9'}`}>
         {WORKSPACE_ICON_OPTIONS.map((option) => {
           const active = option.name === icon
@@ -56,7 +56,7 @@ export function WorkspaceAppearancePicker({ workspaceId, icon, color, onChange, 
         })}
       </div>
 
-      <div className="mb-1.5 mt-2.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-white/40">Color</div>
+      <div className="mb-1.5 mt-2.5 text-xs font-semibold text-white/40">Color</div>
       <div className={`grid gap-1.5 ${compact ? 'grid-cols-6' : 'grid-cols-12'}`}>
         {WORKSPACE_COLOR_OPTIONS.map((option) => {
           const active = option.value.toLowerCase() === color.toLowerCase()

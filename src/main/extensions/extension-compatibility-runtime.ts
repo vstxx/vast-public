@@ -346,6 +346,19 @@ export class ExtensionCompatibilityRuntime {
     return removed
   }
 
+  /**
+   * Whether an extension (a password manager) turned off the browser's own
+   * password saving for this session through chrome.privacy. Vast's built-in
+   * manager follows that one setting, as Chrome does.
+   */
+  async passwordSavingController(targetSession: Session): Promise<{ value: boolean; extensionId: string } | undefined> {
+    try {
+      return await this.privacyStore(targetSession).controller('services.passwordSavingEnabled')
+    } catch {
+      return undefined
+    }
+  }
+
   async removePrivacyControl(extensionId: string): Promise<void> {
     await Promise.all([...this.privacyStores.values()].map((store) => store.removeExtension(extensionId)))
   }

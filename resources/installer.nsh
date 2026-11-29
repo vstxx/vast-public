@@ -55,6 +55,24 @@
   WriteRegStr HKCU "Software\Classes\VastPDF\DefaultIcon" "" "$appExe,0"
   WriteRegStr HKCU "Software\Classes\VastPDF\shell\open\command" "" '$\"$appExe$\" $\"%1$\"'
   WriteRegStr HKCU "Software\Classes\Applications\${APP_EXECUTABLE_FILENAME}\SupportedTypes" ".pdf" ""
+  ; Web documents get the same additive "Open with" entry (Chrome lists
+  ; .htm, .html, .shtml, .xht, .xhtml and .svg). Vast opens them as sandboxed
+  ; local pages; the current default is never changed.
+  WriteRegStr HKCU "Software\Classes\VastHTML" "" "Vast HTML Document"
+  WriteRegStr HKCU "Software\Classes\VastHTML\DefaultIcon" "" "$appExe,0"
+  WriteRegStr HKCU "Software\Classes\VastHTML\shell\open\command" "" '$\"$appExe$\" $\"%1$\"'
+  WriteRegNone HKCU "Software\Classes\.htm\OpenWithProgids" "VastHTML"
+  WriteRegNone HKCU "Software\Classes\.html\OpenWithProgids" "VastHTML"
+  WriteRegNone HKCU "Software\Classes\.shtml\OpenWithProgids" "VastHTML"
+  WriteRegNone HKCU "Software\Classes\.xht\OpenWithProgids" "VastHTML"
+  WriteRegNone HKCU "Software\Classes\.xhtml\OpenWithProgids" "VastHTML"
+  WriteRegNone HKCU "Software\Classes\.svg\OpenWithProgids" "VastHTML"
+  WriteRegStr HKCU "Software\Classes\Applications\${APP_EXECUTABLE_FILENAME}\SupportedTypes" ".htm" ""
+  WriteRegStr HKCU "Software\Classes\Applications\${APP_EXECUTABLE_FILENAME}\SupportedTypes" ".html" ""
+  WriteRegStr HKCU "Software\Classes\Applications\${APP_EXECUTABLE_FILENAME}\SupportedTypes" ".shtml" ""
+  WriteRegStr HKCU "Software\Classes\Applications\${APP_EXECUTABLE_FILENAME}\SupportedTypes" ".xht" ""
+  WriteRegStr HKCU "Software\Classes\Applications\${APP_EXECUTABLE_FILENAME}\SupportedTypes" ".xhtml" ""
+  WriteRegStr HKCU "Software\Classes\Applications\${APP_EXECUTABLE_FILENAME}\SupportedTypes" ".svg" ""
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0x1000, i 0, i 0)'
 !macroend
 
@@ -65,6 +83,12 @@
   DeleteRegKey HKCU "Software\Clients\StartMenuInternet\Vast"
   DeleteRegKey HKCU "Software\Classes\VastHTML"
   DeleteRegValue HKCU "Software\Classes\.pdf\OpenWithProgids" "VastPDF"
+  DeleteRegValue HKCU "Software\Classes\.htm\OpenWithProgids" "VastHTML"
+  DeleteRegValue HKCU "Software\Classes\.html\OpenWithProgids" "VastHTML"
+  DeleteRegValue HKCU "Software\Classes\.shtml\OpenWithProgids" "VastHTML"
+  DeleteRegValue HKCU "Software\Classes\.xht\OpenWithProgids" "VastHTML"
+  DeleteRegValue HKCU "Software\Classes\.xhtml\OpenWithProgids" "VastHTML"
+  DeleteRegValue HKCU "Software\Classes\.svg\OpenWithProgids" "VastHTML"
   DeleteRegKey HKCU "Software\Classes\VastPDF"
   DeleteRegKey HKCU "Software\Classes\Applications\${APP_EXECUTABLE_FILENAME}"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0x1000, i 0, i 0)'

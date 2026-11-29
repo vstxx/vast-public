@@ -19,18 +19,22 @@ import { calculateVisibleBookmarkCount } from '../../../shared/bookmarks-bar-lay
 import { INTERNAL_NEW_TAB_URL } from '../../../shared/constants'
 import type { Bookmark as BookmarkModel, BookmarkFolder, Tab, TabGroup, Workspace } from '../../../shared/types'
 import { useBrowserRuntime } from '../../app/browser-runtime'
+import { useExternalTabDrop } from '../../lib/use-external-tab-drop'
 import { openTabContextMenu } from '../../lib/context-menu'
-import { displayUrl } from '../../lib/url'
+import { displayUrl, isInternalUrl } from '../../lib/url'
 import { usePresence } from '../../lib/motion'
 import { useTabMotion } from '../../lib/tab-motion'
 import { useDismiss } from '../../lib/use-dismiss'
-import { beginTabDrag, consumeTabDrop, recordTabDrop } from '../../lib/tab-drag-session'
+import { beginTabDrag, consumeTabDrop } from '../../lib/tab-drag-session'
+import { useTabReorderDrop } from '../../lib/use-tab-reorder-drop'
 import { selectActiveTab, selectActiveWorkspace, useBrowserStore } from '../../store/browser-store'
+import { isTabAsleep, tabLifecycleLabel } from '../../store/tab-lifecycle'
 import { AddressBar } from '../browser/AddressBar'
 import { Favicon, getInternalTabMeta } from '../ui/Favicon'
 import { IconButton } from '../ui/IconButton'
 import { WorkspaceIcon } from '../workspaces/WorkspaceIcon'
 import { WindowControls } from '../window/WindowControls'
+import { CaptureIndicator } from '../ui/CaptureIndicator'
 
 const TAB_TEAR_OUT_MARGIN = 18
 type ChromeVariant = 'horizontal' | 'purist'
@@ -129,7 +133,7 @@ export function WorkspacePopover({
       </button>
 
       {presence.mounted && (
-        <div ref={presence.ref('menu')} className="absolute left-0 top-10 z-50 w-80 origin-top-left overflow-hidden rounded-card vast-float border border-white/10 p-2 shadow-glass" data-testid="workspace-popover">
+        <div ref={presence.ref('menu')} className="workspace-menu absolute left-0 top-10 z-50 w-80 origin-top-left overflow-hidden vast-float vast-menu-surface border border-white/10 shadow-glass" data-testid="workspace-popover">
           <div className="px-3 pb-3 pt-2">
             <h2 className="text-2xl font-semibold leading-tight tracking-tight text-white" data-testid="workspace-popover-heading">Workspaces</h2>
           </div>
@@ -140,7 +144,7 @@ export function WorkspacePopover({
               .map((item) => (
                 <div
                   key={item.id}
-                  className={`group/workspace flex w-full items-center gap-2 rounded-control px-2 py-1.5 transition ${
+                  className={`vast-menu-row workspace-menu-row relative flex w-full items-center px-2 py-1.5 transition ${
                     item.id === workspace?.id
                       ? 'bg-white/11 text-white'
                       : 'text-vast-soft hover:bg-white/[0.07] hover:text-white'
@@ -152,7 +156,7 @@ export function WorkspacePopover({
                       setActiveWorkspace(item.id)
                       onClose()
                     }}
-                    className="flex min-w-0 flex-1 items-center gap-3 rounded-control px-1 py-0.5 text-left"
+                    className="workspace-menu-select flex min-w-0 flex-1 items-center gap-3 rounded-control px-1 py-0.5 text-left"
                   >
                     <span
                       className="grid h-8 w-8 shrink-0 place-items-center rounded-control"
@@ -161,7 +165,7 @@ export function WorkspacePopover({
                       <WorkspaceIcon name={item.icon} className="h-4 w-4" />
                     </span>
                     <span className="min-w-0 flex-1 truncate text-sm font-medium">{item.name}</span>
-                    {item.isPrivate && <span className="text-[11px] text-vast-cyan">Isolated</span>}
+                    {item.isPrivate && <span className="shrink-0 text-[11px] text-vast-cyan">Isolated</span>}
                   </button>
                   <button
                     type="button"
@@ -177,7 +181,7 @@ export function WorkspacePopover({
                         onConfirm: () => deleteWorkspace(item.id)
                       })
                     }}
-                    className="grid h-8 w-8 shrink-0 place-items-center rounded-control text-vast-soft opacity-0 transition hover:bg-red-400/10 hover:text-red-300 disabled:cursor-not-allowed disabled:opacity-20 group-hover/workspace:opacity-100"
+                    className="workspace-menu-delete absolute end-2 grid h-8 w-8 place-items-center rounded-control text-vast-soft hover:bg-red-400/10 hover:text-red-300 disabled:cursor-not-allowed"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -214,16 +218,16 @@ function HorizontalTabBar(): JSX.Element {
   const activateTab = useBrowserStore((state) => state.activateTab)
   const closeTab = useBrowserStore((state) => state.closeTab)
   const createTab = useBrowserStore((state) => state.createTab)
-  const moveTab = useBrowserStore((state) => state.moveTab)
   const [overflowOpen, setOverflowOpen] = useState(false)
   const [overflowQuery, setOverflowQuery] = useState('')
-  const [dragTargetId, setDragTargetId] = useState<string | null>(null)
   const [stripWidth, setStripWidth] = useState(900)
   const [scrollEdges, setScrollEdges] = useState({ left: false, right: false })
   const animations = useBrowserStore((state) => state.settings.animations)
   // The bar measures the room for tabs; the strip is the scrolling viewport.
   const barRef = useRef<HTMLDivElement | null>(null)
   const stripRef = useRef<HTMLDivElement | null>(null)
+  const externalDrop = useExternalTabDrop<HTMLDivElement>()
+  const reorderDrop = useTabReorderDrop(stripRef, 'x')
   const scrollTargetRef = useRef<number | null>(null)
   // Set while a reveal of the active tab is in flight; any wheel input clears it.
   const revealPendingRef = useRef(false)
@@ -295,6 +299,8 @@ function HorizontalTabBar(): JSX.Element {
   // Which tabs show, in order: changes to it slide the tabs. Width changes are
   // left to the CSS width transition.
   const tabMotionKey = useMemo(() => workspaceTabs.map((tab) => `${tab.id}${tab.pinned ? '*' : ''}`).join('|'), [workspaceTabs])
+  // New tab sits right after the last tab, so it slides with them instead of jumping.
+  const newTabMotionRef = useTabMotion<HTMLButtonElement>('vast-horizontal-new-tab', tabMotionKey, { enter: false })
 
   // Closing tabs with the mouse keeps the others at their width, so the next
   // close button lands under the pointer; they widen once it leaves the strip.
@@ -449,16 +455,6 @@ function HorizontalTabBar(): JSX.Element {
     revealActiveTab(!firstPlacement && smoothScroll)
   }, [revealActiveTab, smoothScroll, tabLayoutKey, workspace?.activeTabId, workspace?.id])
 
-  const onDrop = (event: DragEvent<HTMLButtonElement>, targetId: string): void => {
-    event.preventDefault()
-    const draggedId = event.dataTransfer.getData('text/plain')
-    if (draggedId) {
-      recordTabDrop(draggedId)
-      moveTab(draggedId, targetId)
-    }
-    setDragTargetId(null)
-  }
-
   const onTabDragEnd = (event: DragEvent<HTMLButtonElement>, tab: Tab): void => {
     if (consumeTabDrop(tab.id)) return
     if (!shouldDetachHorizontalTab(event, stripRef.current)) return
@@ -495,11 +491,7 @@ function HorizontalTabBar(): JSX.Element {
         if (!stripSizing.current.overflowing) setFrozenTabWidth(stripSizing.current.tabWidth)
         closeTab(tab.id)
       }}
-      onDrop={(event) => onDrop(event, tab.id)}
       onDragEnd={(event) => onTabDragEnd(event, tab)}
-      onDragTarget={() => setDragTargetId(tab.id)}
-      onDragExit={() => setDragTargetId(null)}
-      dragTarget={dragTargetId === tab.id}
       group={workspaceGroups.find((group) => group.id === tab.groupId)}
       width={tabWidth}
       layoutKey={tabMotionKey}
@@ -518,11 +510,21 @@ function HorizontalTabBar(): JSX.Element {
           once they no longer fit it takes the room and scrolls. */}
       <div
         ref={stripRef}
+        onDragOver={(event) => {
+          reorderDrop.onDragOver(event)
+          externalDrop.onDragOver(event)
+        }}
+        onDragLeave={reorderDrop.onDragLeave}
+        onDrop={(event) => {
+          reorderDrop.onDrop(event)
+          externalDrop.onDrop(event)
+        }}
         data-overflowing={overflowing || undefined}
         data-scroll-left={scrollEdges.left || undefined}
         data-scroll-right={scrollEdges.right || undefined}
         className="horizontal-tab-strip no-drag relative flex min-w-0 items-center gap-1 overflow-x-auto overflow-y-hidden py-1"
       >
+        <div ref={reorderDrop.indicatorRef} aria-hidden="true" className="tab-drop-indicator" data-axis="x" />
         {workspaceTabs.map((tab, index) => (
           <div key={tab.id} className="contents">
             {index === visiblePinnedCount && visiblePinnedCount > 0 && (
@@ -533,6 +535,7 @@ function HorizontalTabBar(): JSX.Element {
         ))}
       </div>
       <button
+        ref={newTabMotionRef}
         type="button"
         title="New tab"
         onClick={() => createTab({ workspaceId: workspace?.id, activate: true })}
@@ -562,7 +565,7 @@ function HorizontalTabBar(): JSX.Element {
             {workspaceTabs.length}
           </button>
           {overflowPresence.mounted && createPortal(
-            <div ref={setOverflowMenu} role="dialog" aria-label={`Tabs in ${workspace?.name ?? 'workspace'}`} style={overflowPosition} className="no-drag fixed z-100 flex w-80 max-w-[calc(100vw-16px)] origin-top-right flex-col overflow-hidden rounded-card vast-float border border-white/10 p-2 shadow-glass">
+            <div ref={setOverflowMenu} role="dialog" aria-label={`Tabs in ${workspace?.name ?? 'workspace'}`} style={overflowPosition} className="no-drag fixed z-100 tab-overflow-menu flex w-80 max-w-[calc(100vw-16px)] origin-top-right flex-col overflow-hidden vast-float vast-menu-surface border border-white/10 shadow-glass">
               <div className="flex items-center justify-between px-3 py-2">
                 <span className="text-[13px] font-semibold text-white">Tabs in {workspace?.name ?? 'workspace'}</span>
                 <span className="text-[13px] text-vast-soft">{workspaceTabs.length}</span>
@@ -574,7 +577,7 @@ function HorizontalTabBar(): JSX.Element {
                   value={overflowQuery}
                   onChange={(event) => setOverflowQuery(event.target.value)}
                   placeholder="Search title or address"
-                  className="vast-control h-10 w-full pl-9 pr-3"
+                  className="vast-control vast-menu-row h-10 w-full pl-9 pr-3"
                 />
               </label>
               <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto">
@@ -586,7 +589,7 @@ function HorizontalTabBar(): JSX.Element {
                     <div
                       key={tab.id}
                       data-overflow-tab-id={tab.id}
-                      className={`group/overflow-tab relative flex min-w-0 items-center rounded-control transition-colors ${active ? 'bg-white/8.5' : 'hover:bg-white/5.5'}`}
+                      className={`vast-menu-row group/overflow-tab relative flex min-w-0 items-center transition-colors ${active ? 'bg-white/8.5' : 'hover:bg-white/5.5'}`}
                     >
                       <button
                         type="button"
@@ -611,6 +614,7 @@ function HorizontalTabBar(): JSX.Element {
                         </span>
                         <span className="flex shrink-0 items-center gap-1 text-vast-soft">
                           {tab.pinned && <Pin className="h-3.5 w-3.5" aria-label="Pinned" />}
+                          <CaptureIndicator capture={tab.capture} compact />
                           {tab.muted && <Volume2 className="h-3.5 w-3.5" aria-label="Muted" />}
                         </span>
                       </button>
@@ -656,8 +660,7 @@ function overflowTabState(tab: Tab, active: boolean): { label: string; tone: str
     }
   }
   if (active) return { label: 'Active', tone: 'text-vast-lilac', dot: 'bg-vast-lilac' }
-  if (tab.lifecycle === 'sleeping') return { label: 'Sleeping', tone: 'text-vast-soft', dot: 'bg-white/35' }
-  if (tab.lifecycle === 'discarded') return { label: 'Unloaded', tone: 'text-vast-soft', dot: 'bg-white/25' }
+  if (isTabAsleep(tab, isInternalUrl(tab.url))) return { label: 'Asleep', tone: 'text-vast-soft', dot: 'bg-white/25' }
   return { label: 'Ready', tone: 'text-vast-soft', dot: 'bg-emerald-300/70' }
 }
 
@@ -666,11 +669,7 @@ function HorizontalTabComponent({
   active,
   onActivate,
   onClose,
-  onDrop,
   onDragEnd,
-  onDragTarget,
-  onDragExit,
-  dragTarget,
   group,
   width,
   layoutKey
@@ -679,11 +678,7 @@ function HorizontalTabComponent({
   active: boolean
   onActivate: () => void
   onClose: () => void
-  onDrop: (event: DragEvent<HTMLButtonElement>) => void
   onDragEnd: (event: DragEvent<HTMLButtonElement>) => void
-  onDragTarget: () => void
-  onDragExit: () => void
-  dragTarget: boolean
   group?: TabGroup
   width: number
   layoutKey: string
@@ -692,6 +687,7 @@ function HorizontalTabComponent({
   const showGroupLabel = group && group.name.toLowerCase() !== 'today'
   const isPlainNewTab = tab.url === INTERNAL_NEW_TAB_URL
   const internalMeta = isPlainNewTab ? null : getInternalTabMeta(tab.url)
+  const internal = isInternalUrl(tab.url)
   const tabTone = internalMeta
     ? active
       ? internalMeta.activeTabClassName
@@ -704,32 +700,25 @@ function HorizontalTabComponent({
     <button
       ref={motionRef}
       data-tab-motion-id={tab.id}
+      data-tab-pinned={tab.pinned}
       type="button"
       draggable
-      title={`${tab.title}\n${tabDisplayHost(tab.url)}\n${tab.pinned ? 'Pinned · ' : ''}${tab.lifecycle}`}
+      title={`${tab.title}\n${tabDisplayHost(tab.url)}\n${tab.pinned ? 'Pinned · ' : ''}${tabLifecycleLabel(tab, active, internal)}`}
       onDragStart={(event) => {
-        beginTabDrag(tab.id, event.dataTransfer)
+        beginTabDrag(tab.id, event.dataTransfer, event.currentTarget)
       }}
-      onDragEnd={(event) => {
-        onDragEnd(event)
-        onDragExit()
-      }}
-      onDragOver={(event) => {
-        event.preventDefault()
-        onDragTarget()
-      }}
-      onDragLeave={onDragExit}
-      onDrop={onDrop}
+      onDragEnd={onDragEnd}
       onContextMenu={(event) => {
         event.preventDefault()
         openTabContextMenu(tab, event.clientX, event.clientY)
       }}
       onClick={onActivate}
       style={{ width, contentVisibility: 'auto', containIntrinsicSize: `${width}px 40px` }}
-      className="horizontal-tab no-drag group relative h-10 min-w-0 shrink-0 text-left"
+      className={`horizontal-tab no-drag relative h-10 min-w-0 shrink-0 text-left ${active ? 'is-active' : ''}`}
     >
       <div
-        className={`absolute inset-x-0 bottom-0 flex h-8 min-w-0 items-center gap-2 overflow-hidden rounded-control border px-2 transition duration-150 ${tabTone} ${active ? 'vast-tab-active' : ''} ${dragTarget ? 'ring-2 ring-vast-cyan/70 ring-offset-1 ring-offset-transparent' : ''}`}
+        data-tab-surface
+        className={`horizontal-tab-surface absolute inset-x-0 bottom-0 flex h-8 min-w-0 items-center gap-2 overflow-hidden rounded-control border px-2 ${tabTone} ${active ? 'vast-tab-active' : ''}`}
       >
         {isPlainNewTab ? (
           <span className="grid h-4 w-4 shrink-0 place-items-center rounded-micro bg-white/10 text-[9px] font-semibold text-white/70">
@@ -741,8 +730,8 @@ function HorizontalTabComponent({
         <span className={`min-w-0 flex-1 truncate text-xs font-medium ${internalMeta ? internalMeta.labelClassName : ''}`}>{tab.title}</span>
         {tab.status === 'loading' && <LoaderCircle className="h-3.5 w-3.5 shrink-0 animate-spin text-vast-cyan" aria-label="Loading" />}
         {tab.status === 'error' && <CircleAlert className="h-3.5 w-3.5 shrink-0 text-red-300" aria-label="Load failed" />}
+        <CaptureIndicator capture={tab.capture} />
         {tab.muted && <Volume2 className="h-3.5 w-3.5 shrink-0 text-vast-soft" aria-label="Muted" />}
-        {tab.lifecycle === 'sleeping' && <Moon className="h-3.5 w-3.5 shrink-0 text-vast-soft" aria-label="Sleeping" />}
         {showGroupLabel && (
           <span
             className="hidden max-w-16 items-center rounded-control border border-white/6 bg-white/[0.035] px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-[0.08em] text-vast-soft xl:flex"
@@ -751,6 +740,7 @@ function HorizontalTabComponent({
             <span className="truncate">{group.name}</span>
           </span>
         )}
+        {!active && isTabAsleep(tab, internal) && <Moon className="h-3.5 w-3.5 shrink-0 text-vast-soft" aria-label="Asleep, reloads when opened" />}
         <span
           role="button"
           tabIndex={0}
@@ -759,7 +749,13 @@ function HorizontalTabComponent({
             event.stopPropagation()
             onClose()
           }}
-          className={`grid h-5 w-5 shrink-0 place-items-center rounded-checkbox text-white/45 transition hover:bg-white/10 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 ${active ? 'opacity-100' : 'opacity-0'}`}
+          onKeyDown={(event) => {
+            if (event.key !== 'Enter' && event.key !== ' ') return
+            event.preventDefault()
+            event.stopPropagation()
+            onClose()
+          }}
+          className="horizontal-tab-close absolute end-2 grid h-5 w-5 place-items-center rounded-checkbox text-white/45 hover:bg-white/10 hover:text-white"
         >
           <X className="h-3.5 w-3.5" />
         </span>
@@ -772,7 +768,6 @@ const HorizontalTab = memo(HorizontalTabComponent, (previous, next) =>
   previous.tab === next.tab &&
   previous.active === next.active &&
   previous.group === next.group &&
-  previous.dragTarget === next.dragTarget &&
   previous.width === next.width &&
   previous.layoutKey === next.layoutKey
 )
@@ -1002,7 +997,7 @@ function BookmarkOverflowMenu({
   onOpen: (url: string) => void
 }): JSX.Element {
   return (
-    <div className="absolute left-0 top-9 z-50 w-80 rounded-card vast-float border border-white/10 p-2 shadow-glass">
+    <div className="bookmark-menu absolute left-0 top-9 z-50 w-80 vast-float vast-menu-surface border border-white/10 shadow-glass">
       {items.map((item) => {
         if (item.type === 'bookmark') {
           return <BookmarkMenuItem key={item.bookmark.id} bookmark={item.bookmark} onOpen={onOpen} />
@@ -1034,7 +1029,7 @@ function BookmarkMenu({
   onOpen: (url: string) => void
 }): JSX.Element {
   return (
-    <div className="absolute left-0 top-9 z-50 w-72 rounded-card vast-float border border-white/10 p-2 shadow-glass">
+    <div className="bookmark-menu absolute left-0 top-9 z-50 w-72 vast-float vast-menu-surface border border-white/10 shadow-glass">
       {bookmarks.length === 0 && <div className="px-3 py-3 text-sm text-vast-soft">No bookmarks in this folder.</div>}
       {bookmarks.map((bookmark) => (
         <BookmarkMenuItem key={bookmark.id} bookmark={bookmark} onOpen={onOpen} />
@@ -1059,8 +1054,8 @@ function BookmarkMenuItem({
       type="button"
       onClick={() => onOpen(bookmark.url)}
       onContextMenu={openBookmarkContextMenu}
-      className={`flex w-full items-center gap-3 rounded-control text-left hover:bg-white/[0.07] ${
-        compact ? 'px-2 py-1.5' : 'px-3 py-2'
+      className={`vast-menu-row flex w-full items-center gap-3 text-left hover:bg-white/[0.07] ${
+        compact ? 'is-nested px-2 py-1.5' : 'px-3 py-2'
       }`}
     >
       <Favicon url={bookmark.url} favicon={bookmark.favicon} title={bookmark.title} />

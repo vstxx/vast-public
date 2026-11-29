@@ -6,8 +6,8 @@ const read = (path: string): string => readFileSync(new URL(`../../src/renderer/
 
 test('tab motion measures only when the strip layout changes', () => {
   const motion = read('lib/tab-motion.ts')
-  assert.match(motion, /export function useTabMotion<[^>]+>\(tabId: string, layoutKey: string\)/)
-  assert.match(motion, /\}, \[tabId, layoutKey\]\)/, 'no dependency-free layout effect that runs on every render')
+  assert.match(motion, /export function useTabMotion<[^>]+>\(\s*tabId: string,\s*layoutKey: string,/)
+  assert.match(motion, /\}, \[enter, tabId, layoutKey\]\)/, 'no dependency-free layout effect that runs on every render')
   assert.doesNotMatch(motion, /window\.matchMedia\('\(prefers-reduced-motion: reduce\)'\)\.matches/, 'media query is created once')
 })
 
@@ -21,6 +21,19 @@ test('every tab strip passes a layout key and re-renders rows when it changes', 
   // The horizontal strip's key leaves out tab width: widths ease through CSS.
   assert.match(read('components/horizontal/HorizontalChrome.tsx'), /layoutKey=\{tabMotionKey\}/)
   assert.match(read('components/purist/PuristChrome.tsx'), /layoutKey=\{tabLayoutKey\}/)
+})
+
+test('closing and opening tabs fold under their neighbours instead of floating over them', () => {
+  const motion = read('lib/tab-motion.ts')
+  // The ghost keeps the closed tab's slot and shrinks it, so the tabs after it
+  // follow through layout instead of sliding over a floating snapshot.
+  assert.match(motion, /anchor\.after\(ghost\)/)
+  assert.doesNotMatch(motion, /document\.body\.append\(ghost\)/)
+  assert.match(motion, /ghost\.animate\(frames, \{ duration, easing: EASE_MOVE, fill: 'forwards' \}\)/)
+  assert.match(motion, /maskSize: folded/)
+  assert.doesNotMatch(motion, /clipPath/, 'clip-path would also clip clicks on an unfolding tab')
+  // The New tab button slides with the strip and never plays an entrance.
+  assert.match(read('components/horizontal/HorizontalChrome.tsx'), /useTabMotion<HTMLButtonElement>\('vast-horizontal-new-tab', tabMotionKey, \{ enter: false \}\)/)
 })
 
 test('the bookmarks bar does not re-measure on every navigation', () => {

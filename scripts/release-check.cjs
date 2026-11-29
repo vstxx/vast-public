@@ -48,7 +48,7 @@ const protocolSchemes = (pkg.build?.protocols ?? []).flatMap((protocol) => proto
 requireConfig(!protocolSchemes.includes('http') && !protocolSchemes.includes('https'), 'electron-builder protocols must not register http or https')
 
 warnConfig(pkg.private === true, 'package should remain private to prevent accidental npm publish')
-warnConfig(pkg.scripts?.dist?.includes('build:obfuscated'), 'dist should include the obfuscated build pipeline')
+warnConfig(pkg.scripts?.dist?.includes('build:release'), 'dist should include the release build and performance budget')
 
 try {
   notices = readNoticesReleaseConfig(process.env)
@@ -69,7 +69,6 @@ if (publicDistribution) {
     requireConfig(Boolean(String(process.env.VAST_EXPECTED_SIGNER_SUBJECT ?? '').trim()), `signed public ${channel} build requires VAST_EXPECTED_SIGNER_SUBJECT`)
   }
   requireConfig(flag('VAST_UPDATE_ENABLED', false), `public ${channel} build requires VAST_UPDATE_ENABLED=1`)
-  requireConfig(flag('VAST_OBFUSCATE', false), `public ${channel} build requires VAST_OBFUSCATE=1`)
   requireConfig(releaseRepo === 'vstxx/vast-public', `public ${channel} release artifacts must target vstxx/vast-public`)
   requireConfig(/^[a-f0-9]{40}$/.test(sourceCommit), `public ${channel} build requires VAST_RELEASE_COMMIT to be a full source commit SHA`)
   requireConfig(Boolean(semver.valid(previousVersion)), `public ${channel} build requires a valid VAST_PREVIOUS_VERSION`)

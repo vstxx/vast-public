@@ -433,7 +433,7 @@ Changes since 1.0.11:
 - Added the audited Chrome extension compatibility runtime and Extension Hub installation paths for Bitwarden, Proton Pass, and upstream iCloud Passwords.
 - Added the standalone Adblocker for Vast extension and resizable extension menus.
 - Updated Smart Unload to use dedicated Dark, Dim, and Light surfaces; Dark now matches Vast's near-black canvas.
-- Hardened production packages with verified Electron Fuses, fail-closed public signing checks, selective obfuscation evidence, and stricter release verification.
+- Hardened production packages with verified Electron Fuses, fail-closed public signing checks, JavaScript size checks, and stricter release verification.
 - Strengthened Labs IPC enforcement and runtime feature policy checks.
 - Added a passive, signed Vast Notices feed configuration that remains disabled unless a dedicated HTTPS origin and pinned Ed25519 key are supplied.
 - Improved split-view behavior, Purist window controls, local privacy-list matching, and final interface polish.

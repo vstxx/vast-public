@@ -1,6 +1,7 @@
 import { configureDownloadsForSession } from './downloads'
+import { PAGE_FIRST_SHORTCUTS, PAGE_FIRST_SHORTCUT_WAIT_MS } from '../shared/shortcuts'
 import { extensionNetworkDecision } from './extensions/extension-network-bridge'
-import { BrowserWindow, app, desktopCapturer, session, webContents, type BrowserWindowConstructorOptions, type Session } from 'electron/main'
+import { BrowserWindow, app, ipcMain, session, webContents, type BrowserWindowConstructorOptions, type Session } from 'electron/main'
 import { appendFile, mkdir } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
@@ -23,12 +24,21 @@ import {
   redactOAuthUrl,
   type ChromiumIdentity
 } from '../shared/oauth'
-import type { BrowserSettings, BrowserTabOpenRequest, PermissionSetting, PermissionSettingKey, PersistedData, SiteInformation, SitePermissionKind, WorkspaceIdentitySettings } from '../shared/types'
+import type { BrowserSettings, BrowserTabOpenRequest, PersistedData, SiteInformation, UiScreenShareSource, WorkspaceIdentitySettings } from '../shared/types'
 import { routeWebviewWindowOpen } from '../shared/window-open-policy'
-import { cancelRendererPrompt, requestRendererPrompt } from './ui-bridge'
+import { cancelRendererPrompt, requestRendererPrompt, requestRendererPromptValue, showRendererNotification } from './ui-bridge'
+import { installPageDialogs } from './page-dialogs'
+import { configureUnloadGuard, installUnloadGuard } from './unload-guard'
+import { registerLocalFileProtocol } from './local-files'
+import { configureSpellcheck, registerSpellcheckSession } from './spellcheck'
+import { clearHttpsUpgradeExemptions, isHostExemptFromHttpsUpgrade, recordHttpsUpgrade } from './https-upgrades'
+import { onPrivateSessionEnded } from './session-persistence'
+import { isLocalFileTabUrl, isViewSourceWebUrl } from '../shared/local-files.ts'
 import { appChromeCsp } from './csp'
-import { originFromPermissionUrl, permissionKindsFromElectronPermission, permissionOriginFromFrame, resolveStoredPermissionPolicy, upsertOriginPermissionOverride } from './permission-policy'
-import { PROMPTABLE_PERMISSIONS } from '../shared/permission-prompt-state'
+import { originFromPermissionUrl } from './permission-policy'
+import { configureSitePermissions, deviceKindAllowed, installSitePermissionHandlers, permissionStatesForWebContents, storageAccessGrantedFor } from './permissions/site-permissions'
+import { installBluetoothChooser, installDeviceChoosers, type DeviceChooserDependencies } from './device-chooser'
+import { recordCertificatesForSession } from './connection-security'
 import { vastDataPath } from './data-path'
 import { isTrustedRendererUrl } from './ipc-security'
 import { windowRegistry } from './windows/WindowRegistry'
@@ -36,10 +46,28 @@ import { shouldLoadPopupInitialUrl } from './windows/popup-initial-navigation'
 import { tabOpenNavigationMetadata } from './windows/tab-open-metadata'
 import { chromeWebContentsFor as selectChromeWebContents } from './windows/web-contents-routing'
 import { recordDiagnosticsEvent } from './diagnostics-events'
-import { loadData, saveData } from './storage'
+import { mutateSitePermissions } from './storage'
 import { avidaeAuthorizationHeader } from './avidae-auth'
 import { clearExternalProtocolRequestsForContents, requestExternalProtocolOpen } from './external-protocol'
-import { installGuestRuntimeEventHandling, protectGuestMediaCapture } from './guest-runtime-events'
+import {
+  installGuestRuntimeEventHandling,
+  isGuestKeyboardLockActive,
+  noteGuestExclusiveAccessGranted,
+  protectGuestMediaCapture,
+  trackCapturedGuest
+} from './guest-runtime-events'
+import {
+  closePickerPreviews,
+  desktopShareSources,
+  desktopSourcesNeedSystemPicker,
+  isRegisteredBrowserTab,
+  openPickerPreviews,
+  registerBrowserTabGuest,
+  shareableTabsFor,
+  systemAudioUnavailableReason,
+  systemPickedSource,
+  waitForTabFrame
+} from './screen-share-sources'
 import { cleanTrackingUrl, hostMatchesList } from '../shared/url-cleaning'
 import { shouldBlockThirdPartyCookieHeaders } from '../shared/cookie-policy'
 import { buildFingerprintingProtectionScript } from '../shared/fingerprinting'
@@ -258,12 +286,16 @@ function siteInterventionsDisabled(details: { url: string; resourceType: string;
   return Boolean(origin && disabledOrigins.includes(origin))
 }
 
-function httpsUpgradeUrl(rawUrl: string): string | undefined {
+function httpsUpgradeUrl(rawUrl: string, targetSession?: Session): string | undefined {
   try {
     const parsed = new URL(rawUrl)
     if (parsed.protocol !== 'http:' || isLocalHttpHost(parsed.hostname)) return undefined
+    // The person chose "Continue to HTTP site" for this host in this session.
+    if (isHostExemptFromHttpsUpgrade(targetSession, parsed.hostname)) return undefined
     parsed.protocol = 'https:'
-    return parsed.toString()
+    const upgraded = parsed.toString()
+    recordHttpsUpgrade(rawUrl, upgraded)
+    return upgraded
   } catch {
     return undefined
   }
@@ -359,7 +391,7 @@ function configureTrackerBlocking(targetSession: Session, getSettings: () => Bro
       }
     }
     if (policy.httpsOnlyMode && details.resourceType === 'mainFrame') {
-      const redirectURL = httpsUpgradeUrl(details.url)
+      const redirectURL = httpsUpgradeUrl(details.url, targetSession)
       if (redirectURL) {
         callback({ redirectURL })
         return
@@ -413,7 +445,7 @@ function configureSpoofingForSession(targetSession: Session, getSettings: () => 
       enabled: thirdPartyCookiesBlocked,
       exceptions: settings.privacy.cookieExceptions,
       authWindow
-    })) {
+    }) && !storageAccessGrantedFor(targetSession, details.url, topLevelUrl ?? '')) {
       for (const name of Object.keys(requestHeaders)) {
         if (name.toLowerCase() === 'cookie') delete requestHeaders[name]
       }
@@ -425,287 +457,59 @@ function configureSpoofingForSession(targetSession: Session, getSettings: () => 
 }
 
 /** Camera/microphone (`media`) or screen capture (`display-capture`, Electron 45+). */
-function isCapturePermission(permission: string): boolean {
-  return permission === 'media' || permission === 'display-capture'
+function webRtcBlockedFor(origin: string, settings: BrowserSettings): boolean {
+  return settings.privacy.webRtcPolicy === 'disabled' && !hostMatchesList(origin, settings.privacy.webRtcExceptions)
 }
 
-function permissionPolicy(
-  permission: string,
-  details:
-    | Electron.PermissionRequest
-    | Electron.PermissionCheckHandlerHandlerDetails
-    | Electron.MediaAccessPermissionRequest
-    | undefined,
-  settings: BrowserSettings
-): PermissionSetting {
-  const spoofing = spoofingFromSettings(settings)
-  if (permission === 'geolocation' && spoofing.enabled && spoofing.location.mode === 'fixed') {
-    return 'allow'
-  }
-
-  const requestMediaTypes = (details as Electron.MediaAccessPermissionRequest | undefined)?.mediaTypes
-  const checkMediaType = (details as Electron.PermissionCheckHandlerHandlerDetails | undefined)?.mediaType
-  const mediaTypes: string[] = Array.isArray(requestMediaTypes)
-    ? [...requestMediaTypes]
-    : checkMediaType
-      ? [checkMediaType]
-      : []
-  if (permission === 'media') {
-    const wantsVideo = mediaTypes.includes('video')
-    const wantsAudio = mediaTypes.includes('audio')
-    if (wantsVideo && settings.security.permissionCamera === 'block') return 'block'
-    if (wantsAudio && settings.security.permissionMicrophone === 'block') return 'block'
-    if (
-      (wantsVideo || wantsAudio) &&
-      (!wantsVideo || settings.security.permissionCamera === 'allow') &&
-      (!wantsAudio || settings.security.permissionMicrophone === 'allow')
-    ) {
-      return 'allow'
+// Site permission prompts and decisions live in ./permissions/site-permissions;
+// this wires them to Vast's windows, prompts and storage.
+configureSitePermissions({
+  settings: () => currentSecuritySettings(),
+  workspaceScope: (target) => sessionIdentityScopes.get(target),
+  ownerWindow: (contents) => ownerWindowForWebContents(contents ?? undefined),
+  requestPrompt: (window, prompt, timeoutMs) => requestRendererPrompt(window, prompt, timeoutMs),
+  cancelPrompt: (id) => { cancelRendererPrompt(id) },
+  mutateDurable: async (mutate) => {
+    const next = await mutateSitePermissions(mutate)
+    securityDataSaved?.(next)
+    windowRegistry.broadcast('vast:settings-saved')
+    windowRegistry.broadcast('vast:site-permissions-changed', next.settings.security.sitePermissions)
+    return next.settings.security.sitePermissions
+  },
+  forcedDecision: (origin, kind, settings) => {
+    if ((kind === 'camera' || kind === 'microphone') && webRtcBlockedFor(origin, settings)) return false
+    if (kind === 'geolocation') {
+      const spoofing = spoofingFromSettings(settings)
+      if (spoofing.enabled && spoofing.location.mode === 'fixed') return true
     }
-    return 'ask'
-  }
-  if (permission === 'geolocation') return settings.security.permissionLocation
-  if (permission === 'notifications') return settings.security.permissionNotifications
-  if (permission === 'clipboard-read' || permission === 'clipboard-sanitized-write') return settings.security.permissionClipboard
-  if (permission === 'fullscreen') return settings.security.permissionFullscreen
-  return 'block'
-}
+    return undefined
+  },
+  onMediaGranted: (contents) => protectGuestMediaCapture(contents),
+  onExclusiveAccessGranted: (contents, kind) => noteGuestExclusiveAccessGranted(contents, kind),
+  notify: (window, message) => showRendererNotification(window, message)
+})
 
-function permissionSettingKeys(
-  permission: string,
-  details:
-    | Electron.PermissionRequest
-    | Electron.PermissionCheckHandlerHandlerDetails
-    | Electron.MediaAccessPermissionRequest
-    | undefined
-): PermissionSettingKey[] {
-  const requestMediaTypes = (details as Electron.MediaAccessPermissionRequest | undefined)?.mediaTypes
-  const checkMediaType = (details as Electron.PermissionCheckHandlerHandlerDetails | undefined)?.mediaType
-  const mediaTypes: string[] = Array.isArray(requestMediaTypes)
-    ? [...requestMediaTypes]
-    : checkMediaType
-      ? [checkMediaType]
-      : []
-
-  if (permission === 'media') {
-    const keys: PermissionSettingKey[] = []
-    if (mediaTypes.includes('video')) keys.push('permissionCamera')
-    if (mediaTypes.includes('audio')) keys.push('permissionMicrophone')
-    return keys
-  }
-  if (permission === 'geolocation') return ['permissionLocation']
-  if (permission === 'notifications') return ['permissionNotifications']
-  if (permission === 'clipboard-read' || permission === 'clipboard-sanitized-write') return ['permissionClipboard']
-  if (permission === 'fullscreen') return ['permissionFullscreen']
-  return []
-}
-
-function permissionLabel(
-  permission: string,
-  details: Electron.PermissionRequest | Electron.MediaAccessPermissionRequest | undefined
-): string {
-  const requestMediaTypes = (details as Electron.MediaAccessPermissionRequest | undefined)?.mediaTypes
-  const mediaTypes: string[] = Array.isArray(requestMediaTypes)
-    ? [...requestMediaTypes]
-    : []
-  if (permission === 'media') {
-    if (mediaTypes.includes('audio') && mediaTypes.includes('video')) return 'camera and microphone'
-    if (mediaTypes.includes('video')) return 'camera'
-    if (mediaTypes.includes('audio')) return 'microphone'
-    return 'media devices'
-  }
-  if (permission === 'geolocation') return 'location'
-  if (permission === 'notifications') return 'notifications'
-  if (permission === 'clipboard-read' || permission === 'clipboard-sanitized-write') return 'clipboard'
-  if (permission === 'fullscreen') return 'fullscreen'
-  return permission
-}
-
-// "Allow once" lasts for the visit, like Chrome's "Allow this time": the page's
-// later checks (device names and IDs, permission status) see the grant until
-// the tab leaves the site or closes. Without this, a call app gets its stream
-// but lists no usable camera or microphone.
-const visitGrants = new Map<number, { origin: string; kinds: Set<SitePermissionKind> }>()
-
-function grantForVisit(contents: Electron.WebContents, origin: string, kinds: readonly SitePermissionKind[]): void {
-  if (kinds.length === 0 || contents.isDestroyed()) return
-  const existing = visitGrants.get(contents.id)
-  if (existing && existing.origin === origin) {
-    for (const kind of kinds) existing.kinds.add(kind)
-    return
-  }
-  const id = contents.id
-  visitGrants.set(id, { origin, kinds: new Set(kinds) })
-  const end = (): void => {
-    if (visitGrants.get(id)?.origin === origin) visitGrants.delete(id)
-    contents.removeListener('did-start-navigation', onNavigation)
-  }
-  const onNavigation = (_event: Electron.Event, url: string, _inPlace: boolean, isMainFrame: boolean): void => {
-    if (isMainFrame && originFromPermissionUrl(url) !== origin) end()
-  }
-  contents.on('did-start-navigation', onNavigation)
-  contents.once('destroyed', end)
-}
-
-function grantedForVisit(contents: Electron.WebContents | null, origin: string, kind: SitePermissionKind): boolean {
-  const grant = contents && !contents.isDestroyed() ? visitGrants.get(contents.id) : undefined
-  return Boolean(grant && grant.origin === origin && grant.kinds.has(kind))
-}
-
-function configurePermissionsForSession(
-  targetSession: Session,
-): void {
+function configurePermissionsForSession(targetSession: Session): void {
   if (configuredPermissionSessions.has(targetSession)) return
   configuredPermissionSessions.add(targetSession)
-
-  targetSession.setPermissionCheckHandler((requestingContents, permission, requestingOrigin, details) => {
-    if (!details) return false
-    const origin = permissionOriginFromFrame(requestingOrigin, details.requestingUrl, details.securityOrigin)
-    if (!origin || !requestingContents || requestingContents.session !== targetSession || !ownerWindowForWebContents(requestingContents)) return false
-    if (details.isMainFrame && originFromPermissionUrl(requestingContents.getURL()) !== origin) return false
-    const requestMediaType = (details as Electron.PermissionCheckHandlerHandlerDetails | undefined)?.mediaType
-    const settings = currentSecuritySettings()
-    const workspaceId = sessionIdentityScopes.get(targetSession)
-    if (isCapturePermission(permission) && settings.privacy.webRtcPolicy === 'disabled' && !hostMatchesList(origin, settings.privacy.webRtcExceptions)) return false
-    // Screen capture is decided by setDisplayMediaRequestHandler's picker.
-    if (permission === 'display-capture') return true
-    const basePolicy = permissionPolicy(permission, details, settings)
-    if (basePolicy === 'allow' && permission === 'geolocation') return true
-    const allowed = (kind: SitePermissionKind): boolean => {
-      const stored = resolveStoredPermissionPolicy(settings, origin, kind, workspaceId)
-      return stored === 'allow' || (stored !== 'block' && grantedForVisit(requestingContents, origin, kind))
-    }
-    // Choosing an audio output follows the microphone decision, as in Chrome.
-    if (permission === 'speaker-selection') return allowed('microphone')
-    // A media check without a device type gates device names in
-    // enumerateDevices: the site may see them once it may use either device.
-    if (permission === 'media' && !requestMediaType) return allowed('camera') || allowed('microphone')
-    const kinds = permissionKindsFromElectronPermission(permission, requestMediaType ? [requestMediaType] : [])
-    if (kinds.length === 0) return false
-    return kinds.every(allowed)
-  })
-
-  targetSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
-    const origin = permissionOriginFromFrame(details?.requestingUrl ?? '', (details as Electron.MediaAccessPermissionRequest | undefined)?.securityOrigin)
-    const window = ownerWindowForWebContents(webContents)
-    if (!origin || webContents.session !== targetSession || !window || (details.isMainFrame && originFromPermissionUrl(webContents.getURL()) !== origin)) {
-      callback(false)
-      return
-    }
-
-    const settings = currentSecuritySettings()
-    const workspaceId = sessionIdentityScopes.get(targetSession)
-    if (isCapturePermission(permission) && settings.privacy.webRtcPolicy === 'disabled' && !hostMatchesList(origin, settings.privacy.webRtcExceptions)) {
-      callback(false)
-      return
-    }
-    const requestMediaTypes = (details as Electron.MediaAccessPermissionRequest | undefined)?.mediaTypes
-    const mediaTypes = Array.isArray(requestMediaTypes) ? [...requestMediaTypes] : []
-    // Before getDisplayMedia reaches setDisplayMediaRequestHandler, Electron 42-44
-    // emit an empty `media` request and Electron 45+ a `display-capture` request.
-    // Device requests include audio/video mediaTypes; this gate grants no source
-    // by itself (the handler requires a user gesture and Vast's source picker).
-    if ((permission === 'media' && mediaTypes.length === 0) || permission === 'display-capture') {
-      callback(true)
-      return
-    }
-    const permissionKinds = permissionKindsFromElectronPermission(permission, mediaTypes)
-    const basePolicy = permissionPolicy(permission, details, settings)
-    const storedPolicies = permissionKinds.map((kind) => resolveStoredPermissionPolicy(settings, origin, kind, workspaceId))
-    const policy: PermissionSetting = basePolicy === 'allow' && permission === 'geolocation'
-      ? 'allow'
-      : storedPolicies.some((setting) => setting === 'block')
-        ? 'block'
-        : storedPolicies.length > 0 && storedPolicies.every((setting) => setting === 'allow')
-          ? 'allow'
-          : basePolicy === 'block'
-            ? 'block'
-            : permissionKinds.length > 0 && permissionKinds.every((kind) => grantedForVisit(webContents, origin, kind))
-              // Already allowed once during this visit: don't ask again.
-              ? 'allow'
-              : 'ask'
-    if (policy === 'block') {
-      callback(false)
-      return
-    }
-
-    if (policy === 'allow') {
-      if (permission === 'media' && mediaTypes.some((type) => type === 'audio' || type === 'video')) {
-        protectGuestMediaCapture(webContents)
-      }
-      callback(true)
-      return
-    }
-
-    const requestId = randomUUID()
-    let invalidated = false
-    const invalidate = (): void => {
-      if (invalidated) return
-      invalidated = true
-      cancelRendererPrompt(requestId)
-    }
-    const onNavigation = (): void => invalidate()
-    webContents.on('did-start-navigation', onNavigation)
-    webContents.once('destroyed', invalidate)
-    webContents.once('render-process-gone', invalidate)
-    window.once('closed', invalidate)
-
-    void requestRendererPrompt(window, {
-      id: requestId,
-      tone: 'question',
-      title: 'Permission request',
-      message: `Allow ${origin} to use ${permissionLabel(permission, details)}?`,
-      detail: 'Allow once grants access only now. Always allow saves this choice in Settings > Site Data / Permissions.',
-      persistSettingKeys: [],
-      permissionRequest: permissionKinds[0] ? { origin, workspaceId, permission: permissionKinds[0] } : undefined,
-      actions: [
-        { id: 'allow-once', label: 'Allow once', tone: 'primary' },
-        { id: 'allow-always', label: 'Always allow', tone: 'success' },
-        { id: 'block', label: 'Block', tone: 'danger' }
-      ]
-    })
-      .then(async (choice) => {
-        const requestIsCurrent = (): boolean => !invalidated && !webContents.isDestroyed() && !window.isDestroyed() &&
-          webContents.session === targetSession && sessionIdentityScopes.get(targetSession) === workspaceId &&
-          ownerWindowForWebContents(webContents) === window &&
-          (!details.isMainFrame || originFromPermissionUrl(webContents.getURL()) === origin)
-        if (!requestIsCurrent()) return false
-        if ((choice === 'allow-always' || choice === 'block') && permissionKinds.length > 0) {
-          const data = await loadData()
-          if (!requestIsCurrent()) return false
-          const settings = permissionKinds.reduce(
-            (nextSettings, kind) => upsertOriginPermissionOverride(
-              nextSettings,
-              origin,
-              kind,
-              choice === 'allow-always' ? 'allow' : 'block',
-              workspaceId
-            ),
-            data.settings
-          )
-          const next = { ...data, settings }
-          await saveData(next)
-          securityDataSaved?.(next)
-          windowRegistry.broadcast('vast:settings-saved')
-          windowRegistry.broadcast('vast:site-permissions-changed', settings.security.sitePermissions)
-        }
-        const allowed = choice === 'allow-once' || choice === 'allow-always'
-        if (choice === 'allow-once' && requestIsCurrent()) grantForVisit(webContents, origin, permissionKinds)
-        if (allowed && permission === 'media' && mediaTypes.some((type) => type === 'audio' || type === 'video')) {
-          protectGuestMediaCapture(webContents)
-        }
-        return requestIsCurrent() && allowed
-      })
-      .then(callback)
-      .catch(() => callback(false))
-      .finally(() => {
-        webContents.removeListener('did-start-navigation', onNavigation)
-        webContents.removeListener('destroyed', invalidate)
-        webContents.removeListener('render-process-gone', invalidate)
-        window.removeListener('closed', invalidate)
-      })
-  })
+  installSitePermissionHandlers(targetSession)
+  recordCertificatesForSession(targetSession)
+  installDeviceChoosers(targetSession, deviceChooserDependencies)
+  registerLocalFileProtocol(targetSession)
+  registerSpellcheckSession(targetSession)
 }
+
+const deviceChooserDependencies: DeviceChooserDependencies = {
+  ownerWindow: (contents) => ownerWindowForWebContents(contents),
+  focusedWindow: () => windowRegistry.focusedVastWindow(),
+  requestPrompt: (window, prompt, timeoutMs) => requestRendererPromptValue(window, prompt, timeoutMs),
+  kindAllowed: (contents, origin, kind) => deviceKindAllowed(contents, origin, kind)
+}
+
+type ScreenShareTarget =
+  | { kind: 'tab'; tabContentsId: number }
+  | { kind: 'window' | 'screen'; desktopSource?: Electron.DesktopCapturerSource; systemPicker?: true }
+type ScreenShareSelection = ScreenShareTarget & { includeAudio: boolean }
 
 function configureDisplayMediaForSession(targetSession: Session): void {
   if (configuredDisplayMediaSessions.has(targetSession)) return
@@ -744,9 +548,10 @@ function configureDisplayMediaForSession(targetSession: Session): void {
     }
 
     const requestId = randomUUID()
-    const sourceByChoiceId = new Map<string, { source: Electron.DesktopCapturerSource; includeAudio: boolean }>()
+    const selectionById = new Map<string, ScreenShareSelection>()
     const invalidate = (): void => {
       cancelRendererPrompt(requestId)
+      closePickerPreviews(requestId)
       logScreenShareFlow(`request cancelled origin=${origin} reason=context-invalidated`)
       try {
         finish({})
@@ -762,31 +567,64 @@ function configureDisplayMediaForSession(targetSession: Session): void {
     requestingContents.once('render-process-gone', invalidate)
     window.once('closed', invalidate)
 
-    logScreenShareFlow(`request opened origin=${origin} contents=${requestingContents.id} audioRequested=${request.audioRequested}`)
-    void desktopCapturer.getSources({
-      types: ['screen', 'window'],
-      thumbnailSize: { width: 320, height: 180 },
-      fetchWindowIcons: true
-    })
-      .then(async (sources) => {
+    // Every source gets unguessable action ids: one to share it without audio
+    // and, when it can carry audio, one to share it with audio. The picker's
+    // audio switch only decides which of the two ids it answers with.
+    const offer = (selection: ScreenShareTarget, withAudio: boolean): { id: string; audioId?: string } => {
+      const id = randomUUID()
+      selectionById.set(id, { ...selection, includeAudio: false })
+      if (!withAudio) return { id }
+      const audioId = randomUUID()
+      selectionById.set(audioId, { ...selection, includeAudio: true })
+      return { id, audioId }
+    }
+    const systemAudio = request.audioRequested && process.platform === 'win32'
+    const systemPicker = desktopSourcesNeedSystemPicker()
+
+    logScreenShareFlow(`request opened origin=${origin} contents=${requestingContents.id} audioRequested=${request.audioRequested} systemPicker=${systemPicker}`)
+    const tabs = shareableTabsFor(requestingContents)
+    void (systemPicker ? Promise.resolve([]) : desktopShareSources())
+      .then(async (desktopSources) => {
         if (completed) return undefined
-        const choices = sources.slice(0, 80).map((source) => {
-          const choiceId = randomUUID()
-          sourceByChoiceId.set(choiceId, { source, includeAudio: false })
-          const audioChoiceId = request.audioRequested && process.platform === 'win32' ? randomUUID() : undefined
-          if (audioChoiceId) sourceByChoiceId.set(audioChoiceId, { source, includeAudio: true })
+        // Tab previews are fetched live for the selected tab only (see
+        // previewPickerTab): a background tab has no frame to show until
+        // it is painted.
+        const tabBySourceId = new Map<string, number>()
+        const sources: UiScreenShareSource[] = tabs.map((tab) => {
+          const ids = offer({ kind: 'tab', tabContentsId: tab.contents.id }, request.audioRequested)
+          tabBySourceId.set(ids.id, tab.contents.id)
           return {
-            id: choiceId,
-            label: source.name || 'Unnamed source',
-            detail: source.id.startsWith('screen:') ? 'Entire display' : 'Application window',
-            thumbnailDataUrl: source.thumbnail.isEmpty() ? undefined : source.thumbnail.toDataURL(),
-            alternateAction: audioChoiceId
-              ? { id: audioChoiceId, label: 'Share with audio', tone: 'default' as const }
-              : undefined
+            kind: 'tab' as const,
+            ...ids,
+            label: tab.title,
+            detail: tab.detail,
+            iconUrl: tab.faviconUrl
           }
         })
+        openPickerPreviews(requestId, window.webContents.id, requestingContents, tabBySourceId)
+        if (systemPicker) {
+          for (const kind of ['window', 'screen'] as const) {
+            sources.push({
+              kind,
+              ...offer({ kind, systemPicker: true }, false),
+              label: kind === 'window' ? 'Choose a window' : 'Choose a screen',
+              detail: 'Opens your desktop\'s sharing dialog',
+              systemPicker: true
+            })
+          }
+        } else {
+          for (const desktop of desktopSources) {
+            sources.push({
+              kind: desktop.kind,
+              ...offer({ kind: desktop.kind, desktopSource: desktop.source }, systemAudio),
+              label: desktop.source.name || (desktop.kind === 'screen' ? 'Entire screen' : 'Unnamed window'),
+              iconUrl: desktop.iconUrl,
+              thumbnailDataUrl: desktop.thumbnailDataUrl
+            })
+          }
+        }
 
-        if (choices.length === 0) {
+        if (sources.length === 0) {
           logScreenShareFlow(`request denied origin=${origin} reason=no-sources`)
           return undefined
         }
@@ -795,13 +633,17 @@ function configureDisplayMediaForSession(targetSession: Session): void {
           id: requestId,
           tone: 'question',
           title: 'Choose what to share',
-          message: `${origin} wants to see your screen. Select one display or application window.`,
-          detail: 'Vast never remembers this choice. Screen sharing stops when you end it on the website.',
-          choices,
+          message: 'The site will see the contents of what you share.',
+          screenShare: {
+            origin,
+            sources,
+            audioRequested: request.audioRequested,
+            systemAudioUnavailableReason: systemAudioUnavailableReason()
+          },
           actions: [{ id: 'cancel', label: 'Cancel', tone: 'default' }]
-        }, 120_000)
+        }, 300_000)
       })
-      .then((choice) => {
+      .then(async (choice) => {
         if (completed || !choice || choice === 'cancel') {
           if (!completed) {
             logScreenShareFlow(`request cancelled origin=${origin} reason=user-or-timeout`)
@@ -813,27 +655,66 @@ function configureDisplayMediaForSession(targetSession: Session): void {
           }
           return
         }
-        const selected = sourceByChoiceId.get(choice)
-        const contextStillValid =
+        const selected = selectionById.get(choice)
+        const contextIsValid = (): boolean =>
+          !completed &&
           !frame.detached &&
           !requestingContents.isDestroyed() &&
           !window.isDestroyed() &&
           ownerWindowForWebContents(requestingContents) === window &&
           originFromPermissionUrl(frame.origin) === origin
-        if (!selected || !contextStillValid) {
-          logScreenShareFlow(`request denied origin=${origin} reason=stale-or-invalid-selection`)
+        const deny = (reason: string): void => {
+          logScreenShareFlow(`request denied origin=${origin} reason=${reason}`)
           try {
             finish({})
           } catch {
             // The website receives a rejected getDisplayMedia promise.
           }
+        }
+        if (!selected || !contextIsValid()) {
+          deny('stale-or-invalid-selection')
           return
         }
 
-        logScreenShareFlow(`request granted origin=${origin} sourceType=${selected.source.id.startsWith('screen:') ? 'screen' : 'window'} audio=${selected.includeAudio}`)
+        if (selected.kind === 'tab') {
+          // Re-check the tab at the moment of sharing: it may have closed,
+          // crashed or left the session while the picker was open.
+          const tab = shareableTabsFor(requestingContents).find((candidate) => candidate.contents.id === selected.tabContentsId)?.contents
+          if (!tab || !isRegisteredBrowserTab(tab)) {
+            deny('tab-gone')
+            return
+          }
+          // Mark the tab shared before the picker's preview releases it, so it
+          // keeps painting without a hide/show flicker that stalls capture,
+          // and hand it over only once it has a frame to send.
+          trackCapturedGuest(tab)
+          closePickerPreviews(requestId)
+          const painted = await waitForTabFrame(tab)
+          if (!contextIsValid() || !isRegisteredBrowserTab(tab)) {
+            deny('stale-or-invalid-selection')
+            return
+          }
+          logScreenShareFlow(`request granted origin=${origin} sourceType=tab audio=${selected.includeAudio} painted=${painted}`)
+          protectGuestMediaCapture(requestingContents)
+          finish({
+            video: tab.mainFrame,
+            // Tab audio keeps playing locally, as in Chrome; Electron would
+            // otherwise mute the shared tab for the person sharing it.
+            ...(selected.includeAudio ? { audio: tab.mainFrame, enableLocalEcho: true } : {})
+          })
+          return
+        }
+
+        closePickerPreviews(requestId)
+        const source = selected.systemPicker ? await systemPickedSource(selected.kind) : selected.desktopSource
+        if (!source || !contextIsValid()) {
+          deny(source ? 'stale-or-invalid-selection' : 'system-picker-cancelled')
+          return
+        }
+        logScreenShareFlow(`request granted origin=${origin} sourceType=${selected.kind} audio=${selected.includeAudio}`)
         protectGuestMediaCapture(requestingContents)
         finish({
-          video: selected.source,
+          video: source,
           audio: selected.includeAudio ? 'loopback' : undefined
         })
       })
@@ -851,6 +732,7 @@ function configureDisplayMediaForSession(targetSession: Session): void {
         }
       })
       .finally(() => {
+        closePickerPreviews(requestId)
         requestingContents.removeListener('did-start-navigation', onNavigation)
         requestingContents.removeListener('destroyed', invalidate)
         requestingContents.removeListener('render-process-gone', invalidate)
@@ -886,7 +768,7 @@ function configureSecurityHeaders(targetSession: Session): void {
       enabled: thirdPartyCookiesBlocked,
       exceptions: settings.privacy.cookieExceptions,
       authWindow
-    })) {
+    }) && !storageAccessGrantedFor(targetSession, details.url, topLevelUrl ?? '')) {
       for (const name of Object.keys(responseHeaders)) {
         if (name.toLowerCase() === 'set-cookie') delete responseHeaders[name]
       }
@@ -970,6 +852,29 @@ export function setupUserAgent(getSettings?: () => BrowserSettings): void {
 function userAgentForSettings(settings: BrowserSettings): string {
   const spoofing = spoofingFromSettings(settings)
   return spoofing.enabled ? resolveSpoofingProfile(spoofing, process.versions.chrome).userAgent : cleanDefaultUserAgent || session.defaultSession.getUserAgent()
+}
+
+const pendingPageFirstShortcuts = new Map<number, { timer: NodeJS.Timeout; shortcut: string }>()
+let pageFirstIpcInstalled = false
+
+function deferPageFirstShortcut(contents: Electron.WebContents, window: BrowserWindow, shortcut: string): void {
+  if (!pageFirstIpcInstalled) {
+    pageFirstIpcInstalled = true
+    ipcMain.on('vast:guest:key-prevented', (event) => {
+      const pending = pendingPageFirstShortcuts.get(event.sender.id)
+      if (!pending) return
+      clearTimeout(pending.timer)
+      pendingPageFirstShortcuts.delete(event.sender.id)
+    })
+  }
+  const previous = pendingPageFirstShortcuts.get(contents.id)
+  if (previous) clearTimeout(previous.timer)
+  const id = contents.id
+  const timer = setTimeout(() => {
+    pendingPageFirstShortcuts.delete(id)
+    if (!window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send('vast:shortcut', shortcut)
+  }, PAGE_FIRST_SHORTCUT_WAIT_MS)
+  pendingPageFirstShortcuts.set(id, { timer, shortcut })
 }
 
 function matchesInputShortcut(input: Electron.Input, shortcut: string): boolean {
@@ -1362,7 +1267,7 @@ function installWindowOpenRouting(contents: Electron.WebContents): void {
       if (route === 'deny') return { action: 'deny' }
 
       if (route === 'vast-tab' && isSafeWebUrl(url)) {
-        const nextUrl = settings.security.httpsOnlyMode ? httpsUpgradeUrl(url) ?? url : url
+        const nextUrl = settings.security.httpsOnlyMode ? httpsUpgradeUrl(url, contents.session) ?? url : url
         dispatchBrowserTabOpenRequest(contents, {
           url: nextUrl,
           sourceWebContentsId: isWebviewGuest ? contents.id : undefined,
@@ -1376,7 +1281,7 @@ function installWindowOpenRouting(contents: Electron.WebContents): void {
     }
 
     if (isSafeWebUrl(url)) {
-      const nextUrl = currentSecuritySettings().security.httpsOnlyMode ? httpsUpgradeUrl(url) ?? url : url
+      const nextUrl = currentSecuritySettings().security.httpsOnlyMode ? httpsUpgradeUrl(url, contents.session) ?? url : url
       dispatchBrowserTabOpenRequest(contents, {
         url: nextUrl,
         disposition,
@@ -1406,7 +1311,9 @@ export function setupWindowSecurity(
     // about:blank is allowed as an inert initial mount: tabs replaying a
     // window.open navigation start there before loadURL commits the real
     // http(s) target, and every later navigation still passes the guards below.
-    if (src && src !== 'about:blank' && !isSafeWebUrl(src) && !extensionSurface) {
+    // vast-file:// is a restored or reopened local tab; its handler serves only granted folders.
+    // view-source: of a web page is Chromium's inert source view (View Source, Ctrl/Cmd+U).
+    if (src && src !== 'about:blank' && !isSafeWebUrl(src) && !isLocalFileTabUrl(src) && !isViewSourceWebUrl(src) && !extensionSurface) {
       event.preventDefault()
       return
     }
@@ -1444,6 +1351,7 @@ export function setupWindowSecurity(
     const token = tokenArgument?.slice('--vast-extension-surface-token='.length) ?? queuedToken
     if (token && extensionManager?.bindPreparedSurface(guestContents, token)) return
     extensionManager?.attachCompatibilityTab(guestContents, mainWindow)
+    registerBrowserTabGuest(guestContents)
     installWindowOpenRouting(guestContents)
   })
 
@@ -1464,6 +1372,19 @@ export function setupWindowSecurity(
 
   app.on('web-contents-created', (_event, contents) => {
     installGuestRuntimeEventHandling(contents)
+    if (contents.getType() === 'webview') {
+      // Tab-modal alert/confirm/prompt and "Leave site?" for browser tabs.
+      contents.once('did-attach' as never, () => {
+        if (contents.isDestroyed() || !ownerWindowForWebContents(contents)) return
+        installPageDialogs(contents, {
+          ownerWindow: (target) => ownerWindowForWebContents(target),
+          requestPrompt: (window, prompt, timeoutMs) => requestRendererPromptValue(window, prompt, timeoutMs),
+          cancelPrompt: (id) => { cancelRendererPrompt(id) }
+        })
+        installUnloadGuard(contents)
+        installBluetoothChooser(contents, deviceChooserDependencies)
+      })
+    }
     contents.once('destroyed', () => clearExternalProtocolRequestsForContents(contents.id))
     if (constructingAuthWindowContext) {
       registerAuthCompatibilityContents(contents, constructingAuthWindowContext)
@@ -1506,6 +1427,9 @@ export function setupWindowSecurity(
     })
 
     contents.on('before-input-event', (event, input) => {
+      // A tab holding Keyboard Lock in full screen receives every key, Vast's
+      // shortcuts and F11 included; press and hold Esc exits (handled natively).
+      if (isGuestKeyboardLockActive(contents)) return
       if (isBrowserFullscreenInput(input)) {
         const window = ownerWindowForWebContents(contents)
         if (!window) return
@@ -1531,6 +1455,12 @@ export function setupWindowSecurity(
       if (shortcut) {
         const window = ownerWindowForWebContents(contents)
         if (!window) return
+        if (PAGE_FIRST_SHORTCUTS.has(shortcut)) {
+          // As in Chrome, the page may claim these keys (an editor's Ctrl+S
+          // or Ctrl+U): Vast acts only when the page did not prevent them.
+          deferPageFirstShortcut(contents, window, shortcut)
+          return
+        }
         event.preventDefault()
         window.webContents.send('vast:shortcut', shortcut)
       }
@@ -1614,6 +1544,14 @@ export function setupWindowSecurity(
         return
       }
 
+      // A local page's own links stay local (Chrome's file-to-file links).
+      // Nothing else navigates into a local file: web pages, redirects and
+      // popups are refused, as Chrome refuses web-to-file navigation.
+      if (isLocalFileTabUrl(url)) {
+        if (!(isWebviewGuest && isMainFrame && isLocalFileTabUrl(contents.getURL()))) event.preventDefault()
+        return
+      }
+
       if (window && contents === window.webContents) {
         const trusted = isTrustedRendererUrl(url, {
           isPackaged: app.isPackaged,
@@ -1636,6 +1574,12 @@ export function setupWindowSecurity(
 
 export function prepareBrowserSessionSecurity(getSettings: () => BrowserSettings): void {
   securitySettings = getSettings
+  onPrivateSessionEnded(clearHttpsUpgradeExemptions)
+  configureSpellcheck(getSettings)
+  configureUnloadGuard({
+    ownerWindow: (contents) => ownerWindowForWebContents(contents),
+    requestPrompt: (window, prompt, timeoutMs) => requestRendererPrompt(window, prompt, timeoutMs)
+  })
   for (const targetSession of persistentBrowserSessions()) {
     configurePermissionsForSession(targetSession)
     configureDisplayMediaForSession(targetSession)
@@ -1726,26 +1670,9 @@ export function extensionDocumentRulesAllowed(contents: Electron.WebContents, re
     !siteInterventionsDisabled({ url: requestedUrl, resourceType: 'mainFrame', webContentsId: contents.id }, currentSecuritySettings().privacy.siteInterventionsDisabled)
 }
 
-/**
- * Site permissions still set to Ask for the document, which the page should
- * read as "prompt" rather than the "denied" Electron's check reports. Mirrors
- * the check and request handlers: blocked WebRTC and fixed spoofed locations
- * are not undecided.
- */
-export function undecidedPermissionsForWebContents(contents: Electron.WebContents, requestedUrl: string): string[] {
-  if (contents.isDestroyed() || !ownerWindowForWebContents(contents)) return []
-  const origin = originFromPermissionUrl(requestedUrl)
-  const actualUrl = contents.getURL()
-  if (!origin || (actualUrl && originFromPermissionUrl(actualUrl) !== origin)) return []
-  const settings = currentSecuritySettings()
-  const workspaceId = sessionIdentityScopes.get(contents.session)
-  const webRtcBlocked = settings.privacy.webRtcPolicy === 'disabled' && !hostMatchesList(origin, settings.privacy.webRtcExceptions)
-  const spoofing = spoofingFromSettings(settings)
-  return PROMPTABLE_PERMISSIONS.filter((kind) => {
-    if ((kind === 'camera' || kind === 'microphone') && webRtcBlocked) return false
-    if (kind === 'geolocation' && spoofing.enabled && spoofing.location.mode === 'fixed') return false
-    return resolveStoredPermissionPolicy(settings, origin, kind, workspaceId) === 'ask'
-  })
+/** The permission states a document should read, mirroring the real handlers. */
+export function permissionStatesForGuest(contents: Electron.WebContents, requestedUrl: string): Record<string, 'granted' | 'denied' | 'prompt'> {
+  return permissionStatesForWebContents(contents, requestedUrl)
 }
 
 export function privacyDocumentScriptForWebContents(contents: Electron.WebContents, requestedUrl: string): string {

@@ -79,7 +79,9 @@ test('retired product files are ignored only at the backup compatibility boundar
   assert.match(backup, /retiredProductFiles = new Set\(\['license-cache\.json', 'license-device\.json', 'password-vault\.json'\]\)/)
   assert.match(backup, /function isRetiredProductFilePath\(relativePath: string\)/)
   assert.match(backup, /isRetiredProductFilePath\(normalized\)/)
-  assert.match(backup, /isRetiredProductFilePath\(entry\.path\)/)
+  const restore = read('tools/vast-backup/src/main.rs')
+  assert.match(restore, /"data\/license-cache\.json" \| "data\/license-device\.json" \| "data\/password-vault\.json"/)
+  assert.match(restore, /let skip = retired\(&path\)/)
 })
 
 test('legacy updater edition input is accepted but does not select or block a payload', () => {

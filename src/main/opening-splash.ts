@@ -77,16 +77,13 @@ function splashDocument(platform: string, cornerRadius: number, volume: number):
   }
   .vast-opening-logo-frame {
     display: block; position: relative;
-    width: min(64vw, 15rem); aspect-ratio: 493 / 176; overflow: hidden;
+    width: min(64vw, 19rem); aspect-ratio: 1358 / 203;
     filter: drop-shadow(0 0 14px rgba(91, 64, 168, 0.2)) drop-shadow(0 18px 40px rgba(0, 0, 0, 0.26));
     opacity: 0; transform: translateY(8px) scale(0.965);
     animation: vast-opening-logo ${durationMs}ms cubic-bezier(0.33, 0, 0.16, 1) both;
   }
   .vast-opening-logo {
-    position: absolute;
-    left: calc(50% - 2.07%); top: calc(50% - 5.4%);
-    display: block; width: 321.3%; height: auto; max-width: none;
-    aspect-ratio: 4 / 1; object-fit: contain; transform: translate(-50%, -50%);
+    display: block; width: 100%; height: 100%; object-fit: contain;
     filter: brightness(0) invert(1);
   }
   @keyframes vast-opening-backdrop {

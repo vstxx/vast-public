@@ -7,7 +7,6 @@ const embeddedBuildEnv = {
   VAST_RELEASE_CHANNEL: process.env.VAST_RELEASE_CHANNEL,
   VAST_DISTRIBUTION_CHANNEL: process.env.VAST_DISTRIBUTION_CHANNEL,
   VAST_UPDATE_ENABLED: process.env.VAST_UPDATE_ENABLED,
-  VAST_OBFUSCATE: process.env.VAST_OBFUSCATE,
   VAST_PRIVATE_BUILD: process.env.VAST_PRIVATE_BUILD,
   VAST_RELEASE_REPO: process.env.VAST_RELEASE_REPO,
   VAST_PERFORMANCE_GPU: process.env.VAST_PERFORMANCE_GPU,
@@ -41,6 +40,7 @@ export default defineConfig({
     },
     build: {
       outDir: 'out/main',
+      minify: 'esbuild',
       sourcemap: false,
       rollupOptions: {
         // Keep ECE external to the main bundle so the exact patched package

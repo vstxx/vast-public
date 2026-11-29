@@ -168,7 +168,14 @@ async function main() {
     await until(`window.vast.downloads.listCurrent().then(items => items.filter(v=>v.state === 'progressing').length === 0)`, 45000)
     const completed = (await current()).filter(v => v.state === 'completed' && v.filename !== 'private.bin')
     assert.equal(completed.length, 5)
-    const persistent = JSON.parse(fs.readFileSync(path.join(profile, 'vast-data.json'), 'utf8')).downloads
+    const { DatabaseSync } = require('node:sqlite')
+    const profileDb = new DatabaseSync(path.join(profile, 'ProfileStorage', 'profile.sqlite'), { readOnly: true })
+    let persistent
+    try {
+      persistent = profileDb.prepare("SELECT json FROM profile_records WHERE collection='downloads'").all().map((row) => JSON.parse(row.json))
+    } finally {
+      profileDb.close()
+    }
     assert.equal(persistent.filter(v => v.state === 'completed').length, 5)
     assert.ok(!persistent.some(v => v.filename === 'private.bin'))
     check('all simultaneous completions durable; private transfer absent from disk after renderer save')

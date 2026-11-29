@@ -289,7 +289,7 @@ test('release orchestration writes the verified runtime fingerprint before build
 
   assert.match(script, /--release/)
   assert.match(script, /--write out\/extension-compatibility-runtime-fingerprint\.json/)
-  const directBuild = direct.indexOf("'build:obfuscated'")
+  const directBuild = direct.indexOf("'build:release'")
   const directPrepareDist = direct.indexOf("run('node', ['scripts/prepare-patched-electron-dist.cjs'])")
   const directFingerprint = direct.indexOf("'extension:compat:runtime:release-check'")
   const directMetadata = direct.indexOf('write-release-build-metadata.cjs')

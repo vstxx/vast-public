@@ -1,4 +1,7 @@
 const { spawn } = require('node:child_process')
+const { buildNativeHelpers } = require('./build-native-helpers.cjs')
+
+buildNativeHelpers()
 
 const env = { ...process.env }
 delete env.ELECTRON_RUN_AS_NODE

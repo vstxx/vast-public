@@ -5,6 +5,20 @@ import type { OnboardingState } from './onboarding'
 import type { VisualProfileValues } from './visual-profile'
 import type { BrowserImportCatalog, BrowserImportCommitReceipt, BrowserImportCommitRequest, BrowserImportExtensionConfirmRequest, BrowserImportExtensionPreparation, BrowserImportExtensionReceipt, BrowserImportPrepareRequest, BrowserImportPreview, BrowserImportRequest, BrowserImportRunResult, BrowserImportStatus } from './browser-import'
 
+import type {
+  ClientCertificateRequest,
+  HttpAuthRequest,
+  PasswordImportResult,
+  PasswordManagerState,
+  PasswordOfferAction,
+  PasswordSaveOffer,
+  PasswordSuggestionsPayload,
+  SavedPassword
+} from './passwords/types'
+
+import type { CustomSearchEngine } from './custom-search-engines'
+import type { TabHistorySnapshot } from './tab-history'
+
 export type ID = string
 
 export type ThemePreference = 'dark' | 'dim' | 'light' | 'system'
@@ -77,8 +91,31 @@ export interface Tab {
     validatedUrl: string
   }
   zoom: number
+  /** Connection security of the committed main-frame document (main-process derived). */
+  security?: ConnectionSecurityLevel
+  /** Live camera, microphone or screen capture (main-process derived, never restored). */
+  capture?: { webContentsId: number; camera: boolean; microphone: boolean; screen: boolean; unknown: boolean }
+  /** Back/forward entries, restored when the tab loads again after a restart or discard. */
+  history?: TabHistorySnapshot
   lastAccessedAt: number
   createdAt: number
+}
+
+/** Chrome's address-bar states, from the committed navigation, never from URL text. */
+export type ConnectionSecurityLevel = 'secure' | 'not-secure' | 'neutral' | 'error'
+
+export interface SiteCertificateInformation {
+  hostname: string
+  subject: string
+  issuer: string
+  validFrom: number
+  validTo: number
+  serialNumber: string
+  fingerprintSha256?: string
+  subjectAltNames: string[]
+  /** Chromium's verdict, e.g. "net::OK". */
+  verificationResult: string
+  chain: Array<{ subject: string; issuer: string }>
 }
 
 export interface DetachedTabPayload {
@@ -144,9 +181,21 @@ export interface HtmlFullscreenState {
   active: boolean
 }
 
+/** Chrome's "Press Esc to …" bubble after a tab takes the screen, keyboard or mouse. */
+export interface ExclusiveAccessNotice {
+  webContentsId: number
+  kind: 'fullscreen' | 'keyboard-lock' | 'pointer-lock'
+  /** The tab's host, shown in the bubble; empty for non-web pages. */
+  origin: string
+}
+
 export interface MediaCaptureState {
   webContentsId: number
   active: boolean
+  /** Another tab is screen-sharing this tab: keep it painting while in the background. */
+  shared?: boolean
+  /** Live capture the page reported. Absent while active: a grant whose use is unknown (shown as camera/microphone). */
+  capturing?: { camera: boolean; microphone: boolean; screen: boolean }
 }
 
 /** Pushed by the main process so the chrome never has to ask a guest synchronously. */
@@ -159,6 +208,9 @@ export interface GuestNavigationState {
   canGoForward: boolean
   /** Set when a same-document navigation replaced an entry that itself came from one (see replacedEntryUrl). */
   replacedUrl?: string
+  security: ConnectionSecurityLevel
+  /** On navigate/stop: the tab's restorable back/forward entries (absent when there are none). */
+  history?: TabHistorySnapshot
 }
 
 export interface RecentlyClosedTab {
@@ -240,6 +292,12 @@ export interface DownloadItem {
   totalBytes: number
   state: 'progressing' | 'completed' | 'cancelled' | 'interrupted'
   paused?: boolean
+  /**
+   * An interrupted transfer Chromium can continue from its partial file. Its
+   * byte-range request is validated against the server (ETag/Last-Modified);
+   * if the server cannot continue, Chromium restarts the file from zero.
+   */
+  canResume?: boolean
   bytesPerSecond?: number
   dangerType?: string
   scanStatus?: 'pending' | 'scanning' | 'clean' | 'suspicious' | 'dangerous' | 'scan-unavailable' | 'scan-failed'
@@ -251,13 +309,45 @@ export interface DownloadItem {
 }
 
 export type PermissionSetting = 'ask' | 'allow' | 'block'
-export type SitePermissionKind = 'camera' | 'microphone' | 'media' | 'geolocation' | 'notifications' | 'clipboard' | 'fullscreen'
+export type SitePermissionKind =
+  | 'camera'
+  | 'microphone'
+  | 'media'
+  | 'geolocation'
+  | 'notifications'
+  | 'clipboard'
+  | 'fullscreen'
+  /** Pointer Lock API: hide the cursor and read raw mouse movement. */
+  | 'pointer-lock'
+  /** Keyboard Lock API: receive system keys (Alt+Tab, Win, Esc) in fullscreen. */
+  | 'keyboard-lock'
+  /** Window Management API: see every display and place windows on them. */
+  | 'window-management'
+  /** Local Network Access: a public page reaching devices on the local network. */
+  | 'local-network'
+  /** Loopback Network Access: a page reaching services on this computer. */
+  | 'loopback-network'
+  /** Screen Wake Lock API: keep the display on while the page is visible. */
+  | 'screen-wake-lock'
+  /** Storage Access API: an embedded site using its own cookies (keyed with the top-level site). */
+  | 'storage-access'
+  /** Choosing an audio output device with selectAudioOutput(). */
+  | 'speaker-selection'
+  /** File System Access: editing (or re-opening) files and folders the person chose. */
+  | 'file-editing'
+  /** WebUSB, WebHID, Web Serial and Web Bluetooth device access. */
+  | 'usb'
+  | 'hid'
+  | 'serial'
+  | 'bluetooth'
 export interface SitePermissionOverride {
   origin: string
   workspaceId?: ID
   permission: SitePermissionKind
   setting: Exclude<PermissionSetting, 'ask'>
   updatedAt: number
+  /** Storage Access only: the top-level site the embedded origin was allowed on. */
+  embeddingOrigin?: string
 }
 
 export interface SiteInformation {
@@ -266,7 +356,17 @@ export interface SiteInformation {
   origin?: string
   hostname?: string
   secure: boolean
-  certificateStatus: 'validated-by-chromium' | 'not-applicable' | 'not-secure'
+  /** "verified" only when Chromium verified the certificate of the committed page. */
+  certificateStatus: 'verified' | 'not-applicable' | 'not-secure' | 'error'
+  security: ConnectionSecurityLevel
+  certificate?: SiteCertificateInformation
+  certificateError?: string
+  /** This private workspace's own decisions (never stored on disk). */
+  privatePermissions?: SitePermissionOverride[]
+  /** Allowed this time only, for the current visit. */
+  visitPermissions?: SitePermissionKind[]
+  fileAccess?: { editable: string[]; readRevoked: boolean }
+  privateSession?: boolean
   cookieCount: number
   serviceWorkerCount: number
   storage: {
@@ -396,6 +496,8 @@ export interface BrowserSettings {
     siteInterventionsDisabled: string[]
   }
   spoofing: BrowserSpoofingSettings
+  /** Site search: "keyword query" in the omnibox (Chrome's search engine list). */
+  customSearchEngines: CustomSearchEngine[]
   advanced: {
     ramLimitMb: number
     hibernateAfterMinutes: number
@@ -407,18 +509,40 @@ export interface BrowserSettings {
     showInternalPagesInCommandPalette: boolean
     experimentalFeatures: boolean
     developerMode: boolean
+    /** Underline misspelled words in text fields (Chrome's spell check). */
+    spellcheck: boolean
+    /** Dictionaries on Windows and Linux; empty uses the app language. macOS follows the system. */
+    spellcheckLanguages: string[]
   }
   security: {
     httpsOnlyMode: boolean
     confirmExternalLinks: boolean
     warnDangerousDownloads: boolean
+    /** DNS over HTTPS: automatic (upgrade when the system resolver supports it), off, or a provider. */
+    secureDns: 'automatic' | 'off' | 'cloudflare' | 'google' | 'quad9' | 'custom'
+    secureDnsCustomTemplate: string
     permissionCamera: PermissionSetting
     permissionMicrophone: PermissionSetting
     permissionLocation: PermissionSetting
     permissionNotifications: PermissionSetting
     permissionClipboard: PermissionSetting
     permissionFullscreen: PermissionSetting
+    permissionPointerLock: PermissionSetting
+    permissionKeyboardLock: PermissionSetting
+    permissionWindowManagement: PermissionSetting
+    /** Local network and loopback access from websites. */
+    permissionLocalNetwork: PermissionSetting
+    /** Editing files and folders a site opened through the File System Access API. */
+    permissionFileEditing: PermissionSetting
+    /** USB, HID, serial and Bluetooth devices. */
+    permissionDevices: PermissionSetting
     sitePermissions: SitePermissionOverride[]
+  }
+  passwords: {
+    /** Offer to save passwords after a login works. */
+    offerToSave: boolean
+    /** Show saved accounts under login fields. */
+    autofill: boolean
   }
   network: {
     enabled: boolean
@@ -450,6 +574,12 @@ export type PermissionSettingKey = keyof Pick<
   | 'permissionNotifications'
   | 'permissionClipboard'
   | 'permissionFullscreen'
+  | 'permissionPointerLock'
+  | 'permissionKeyboardLock'
+  | 'permissionWindowManagement'
+  | 'permissionLocalNetwork'
+  | 'permissionFileEditing'
+  | 'permissionDevices'
 >
 
 export interface UiNotificationPayload {
@@ -576,6 +706,33 @@ export interface UiPromptChoice {
   alternateAction?: UiPromptAction
 }
 
+export type ScreenShareSourceKind = 'tab' | 'window' | 'screen'
+
+export interface UiScreenShareSource {
+  kind: ScreenShareSourceKind
+  /** Prompt action that shares this source without audio. */
+  id: string
+  /** Prompt action that shares this source with audio, when it can carry audio. */
+  audioId?: string
+  label: string
+  detail?: string
+  /** A tab favicon (https or data URL) or an application icon. */
+  iconUrl?: string
+  thumbnailDataUrl?: string
+  /** Picking this entry opens the desktop's own sharing dialog (Wayland). */
+  systemPicker?: boolean
+}
+
+export interface UiScreenSharePicker {
+  /** The requesting site, e.g. https://meet.google.com. */
+  origin: string
+  sources: UiScreenShareSource[]
+  /** The site asked for audio (getDisplayMedia({ audio: true })). */
+  audioRequested: boolean
+  /** Why system audio is unavailable on this platform, if it is. */
+  systemAudioUnavailableReason?: string
+}
+
 export interface UiPromptPayload {
   id: ID
   tone: 'question' | 'warning' | 'danger'
@@ -584,7 +741,15 @@ export interface UiPromptPayload {
   detail?: string
   actions: UiPromptAction[]
   choices?: UiPromptChoice[]
+  /** "list": compact rows (device choosers) instead of thumbnail cards. */
+  choiceStyle?: 'grid' | 'list'
+  /** Renders the screen-sharing picker instead of the generic prompt. */
+  screenShare?: UiScreenSharePicker
   persistSettingKeys?: PermissionSettingKey[]
+  /** The tab that asked; the prompt waits until that tab is the visible one. */
+  sourceWebContentsId?: number
+  /** A text field (window.prompt()); its value is returned with the first action. */
+  input?: { defaultValue: string; maxLength?: number; label?: string }
   permissionRequest?: {
     origin: string
     workspaceId?: ID
@@ -986,6 +1151,12 @@ export interface DataOperationSkippedFile {
   reason: string
 }
 
+export interface BackupOperationProgress {
+  phase: 'preparing' | 'exporting' | 'restoring' | 'finalizing'
+  processedBytes: number
+  totalBytes: number
+}
+
 export interface MigrationReport {
   ok: boolean
   path?: string
@@ -1027,9 +1198,37 @@ export interface PdfResourceInfo {
   error?: string
 }
 
+/** Result of an action that needs the person confirmed (Windows Hello). */
+export type PasswordReauthResult = { ok: boolean; error?: string; reauth?: 'cancelled' | 'unavailable' }
+
+export interface NavigationEntrySummary {
+  index: number
+  url: string
+  title: string
+}
+
+/** Where a browser-owned local open lands: a vast-file:// tab or the PDF viewer. */
+export interface LocalOpenTarget {
+  url: string
+  kind: 'file' | 'directory' | 'pdf'
+  token?: string
+  rootFileUrl?: string
+}
+
+export interface LocalOpenResult {
+  ok: boolean
+  targets: LocalOpenTarget[]
+  canceled?: boolean
+  error?: string
+}
+
 export interface VastApi {
   storage: {
     load: () => Promise<PersistedData>
+    loadStartup: () => Promise<PersistedData>
+    loadDeferred: () => Promise<{ generation: number; data: import('./profile-mutations').DeferredProfileData }>
+    commit: (change: import('./profile-mutations').RendererProfileMutation) => Promise<{ ok: boolean; error?: string }>
+    clearHistory: () => Promise<{ ok: boolean; skipped?: number; error?: string }>
     save: (data: PersistedData) => Promise<{ ok: boolean; error?: string }>
     flush: (data: PersistedData) => Promise<{ ok: boolean; error?: string }>
     /** Clears history from storage backups; used after "Clear all history". */
@@ -1038,6 +1237,8 @@ export interface VastApi {
     importData: () => Promise<{ ok: boolean; data?: PersistedData; error?: string }>
     exportFullBackup: () => Promise<MigrationReport>
     importFullBackup: () => Promise<MigrationReport>
+    cancelFullBackup: () => Promise<boolean>
+    onBackupProgress: (callback: (progress: BackupOperationProgress) => void) => () => void
     onSitePermissionsChanged: (callback: (permissions: SitePermissionOverride[]) => void) => () => void
   }
   dataPath: {
@@ -1107,6 +1308,18 @@ export interface VastApi {
   privacy: {
     clearSiteData: (origin?: string, webContentsId?: number) => Promise<{ ok: boolean; error?: string }>
     getSiteInformation: (webContentsId: number, url: string) => Promise<{ ok: boolean; info?: SiteInformation; error?: string }>
+    /** Main-owned. With webContentsId the change applies to that tab's session and workspace (private stays in memory). */
+    changeSitePermission: (change: {
+      webContentsId?: number
+      origin: string
+      workspaceId?: string
+      kind?: SitePermissionKind
+      embeddingOrigin?: string
+      setting?: 'allow' | 'block'
+    }) => Promise<{ ok: boolean; error?: string }>
+    clearSitePermissions: () => Promise<{ ok: boolean; error?: string }>
+    endPrivateWorkspace: (workspaceId: string) => Promise<{ ok: boolean; error?: string }>
+    revokeFileAccess: (webContentsId: number, origin: string) => Promise<{ ok: boolean; error?: string }>
     configureIdentity: (webContentsId: number, identity: WorkspaceIdentitySettings, url: string, identityId: ID) => Promise<{ ok: boolean; error?: string }>
   }
   avidae: {
@@ -1141,10 +1354,44 @@ export interface VastApi {
     retry: (id: ID) => Promise<{ ok: boolean; error?: string }>
     clearCompleted: () => Promise<{ ok: boolean; error?: string }>
   }
+  passwords: {
+    state: () => Promise<{ ok: boolean; state?: PasswordManagerState; error?: string }>
+    accept: (sessionId: string, choice: string) => Promise<{ ok: boolean; error?: string }>
+    setPopupState: (webContentsId: number, open: boolean, highlighted: boolean) => Promise<{ ok: boolean }>
+    offerPassword: (offerId: string) => Promise<{ ok: boolean; password?: string; error?: string }>
+    resolveOffer: (offerId: string, action: PasswordOfferAction, username?: string) => Promise<{ ok: boolean; error?: string }>
+    currentOffer: (webContentsId: number) => Promise<{ ok: boolean; offer?: PasswordSaveOffer }>
+    resolveHttpAuth: (requestId: string, answer: { username: string; password: string; remember?: boolean } | null) => Promise<{ ok: boolean; error?: string }>
+    /** Deletes the saved login a sign-in dialog was filled from. */
+    forgetHttpAuth: (requestId: string) => Promise<{ ok: boolean; error?: string }>
+    resolveClientCertificate: (requestId: string, fingerprint: string | null) => Promise<{ ok: boolean; error?: string }>
+    reveal: (id: string, fallbackConfirmed?: boolean) => Promise<PasswordReauthResult & { password?: string }>
+    copy: (id: string, field: 'username' | 'password', fallbackConfirmed?: boolean) => Promise<PasswordReauthResult>
+    add: (input: { url: string; username: string; password: string; note?: string }) => Promise<{ ok: boolean; result?: string; error?: string }>
+    update: (id: string, change: { username?: string; password?: string; note?: string }, fallbackConfirmed?: boolean) => Promise<PasswordReauthResult & { item?: SavedPassword }>
+    remove: (id: string) => Promise<{ ok: boolean; removed?: boolean; error?: string }>
+    setNeverSaved: (origin: string, never: boolean) => Promise<{ ok: boolean; error?: string }>
+    importCsv: () => Promise<{ ok: boolean; canceled?: boolean; result?: PasswordImportResult; error?: string }>
+    exportCsv: (fallbackConfirmed?: boolean) => Promise<PasswordReauthResult & { canceled?: boolean; count?: number }>
+    onSuggestions: (callback: (payload: PasswordSuggestionsPayload) => void) => () => void
+    onHideSuggestions: (callback: (payload: { webContentsId: number }) => void) => () => void
+    onPopupKey: (callback: (payload: { webContentsId: number; key: string }) => void) => () => void
+    onOffer: (callback: (offer: PasswordSaveOffer) => void) => () => void
+    onOfferClosed: (callback: (payload: { webContentsId: number; offerId: string }) => void) => () => void
+    onPageState: (callback: (payload: { webContentsId: number; host: string; savedCount: number }) => void) => () => void
+    onHttpAuth: (callback: (request: HttpAuthRequest) => void) => () => void
+    onClientCertificate: (callback: (request: ClientCertificateRequest) => void) => () => void
+    /** The tab behind a pending certificate request closed or crashed. */
+    onClientCertificateClosed: (callback: (payload: { requestId: string }) => void) => () => void
+    onChanged: (callback: () => void) => () => void
+  }
   ui: {
     onNotification: (callback: (notification: UiNotificationPayload) => void) => () => void
     onPrompt: (callback: (prompt: UiPromptPayload) => void) => () => void
-    resolvePrompt: (id: ID, actionId: string) => Promise<{ ok: boolean; error?: string }>
+    onPromptCancelled: (callback: (promptId: string) => void) => () => void
+    resolvePrompt: (id: ID, actionId: string, value?: string) => Promise<{ ok: boolean; error?: string }>
+    /** A live preview of a tab offered in the screen-sharing picker; '' ends the preview. */
+    screenSharePreview: (promptId: ID, sourceId: string) => Promise<{ ok: boolean; dataUrl?: string; error?: string }>
   }
   shell: {
     openExternal: (url: string) => Promise<{ ok: boolean; error?: string }>
@@ -1157,6 +1404,8 @@ export interface VastApi {
     }) => Promise<{ ok: boolean; error?: string }>
   }
   browser: {
+    /** The clipboard's text, for the omnibox's Paste and go (read only on that right-click). */
+    readClipboardText: () => Promise<{ ok: boolean; text?: string; error?: string }>
     writeClipboardText: (text: string) => Promise<{ ok: boolean; error?: string }>
     onOpenTabRequest: (callback: (request: BrowserTabOpenRequest) => void) => () => void
     onExtensionCompatibilityTabCommand: (callback: (command: ExtensionCompatibilityTabCommand) => void) => () => void
@@ -1166,7 +1415,15 @@ export interface VastApi {
     resolveExternalProtocolRequest: (id: ID, allow: boolean) => Promise<{ ok: boolean; error?: string }>
     onHtmlFullscreenState: (callback: (state: HtmlFullscreenState) => void) => () => void
     onMediaCaptureState: (callback: (state: MediaCaptureState) => void) => () => void
+    onExclusiveAccess: (callback: (notice: ExclusiveAccessNotice) => void) => () => void
     onGuestNavigationState: (callback: (state: GuestNavigationState) => void) => () => void
+    stopCapture: (webContentsId: number) => Promise<{ ok: boolean; error?: string }>
+    /** Runs beforeunload; closed is false when the person chose to stay. */
+    closeGuest: (webContentsId: number) => Promise<{ ok: boolean; closed: boolean; error?: string }>
+    /** The person answered "Leave site?": on Leave repeat the held navigation, on Stay show the page's URL again. */
+    onUnloadDecision: (callback: (detail: { webContentsId: number; leave: boolean; pendingUrl?: string }) => void) => () => void
+    /** The page has unsaved form input; Smart Unload keeps the tab. */
+    onUnloadProtection: (callback: (detail: { webContentsId: number; active: boolean }) => void) => () => void
     setKeepAwake: (webContentsId: number, keepAwake: boolean) => Promise<{ ok: boolean; error?: string }>
     onShortcut: (callback: (shortcut: string) => void) => () => void
     onPrepareClose: (callback: (requestId: string) => void | Promise<void>) => () => void
@@ -1178,11 +1435,37 @@ export interface VastApi {
     copyImageAt: (webContentsId: number, x: number, y: number) => Promise<{ ok: boolean; error?: string }>
     downloadUrl: (webContentsId: number, url: string) => Promise<{ ok: boolean; error?: string }>
     printWebContents: (webContentsId: number) => Promise<{ ok: boolean; error?: string }>
+    /** Save Page As; canceled when the person closed the dialog. */
+    savePage: (webContentsId: number) => Promise<{ ok: boolean; canceled?: boolean; path?: string; error?: string }>
+    spellcheckInfo: () => Promise<{ ok: boolean; languages: string[]; words: string[]; platform: string }>
+    removeDictionaryWord: (word: string) => Promise<{ ok: boolean; error?: string }>
+    /** Rebuild a freshly created tab's back/forward list from its saved history. */
+    restoreHistory: (webContentsId: number, history: TabHistorySnapshot) => Promise<{ ok: boolean; error?: string }>
+    navigationEntries: (webContentsId: number, direction: 'back' | 'forward') => Promise<{ ok: boolean; entries: NavigationEntrySummary[]; error?: string }>
+    goToEntry: (webContentsId: number, index: number) => Promise<{ ok: boolean; error?: string }>
+    /** HTTPS-only mode: the http:// URL Vast upgraded, when an upgraded load failed. */
+    httpsFallback: (failedUrl: string) => Promise<{ ok: boolean; httpUrl?: string; error?: string }>
+    /** "Continue to HTTP site": exempts the host from upgrades in this tab's session. */
+    allowHttp: (webContentsId: number, httpUrl: string) => Promise<{ ok: boolean; error?: string }>
+    /** Spelling: adds a word to the tab's session dictionary. */
+    addToDictionary: (webContentsId: number, word: string) => Promise<{ ok: boolean; error?: string }>
+  }
+  files: {
+    /** token → folder file:// URL for every granted folder. */
+    roots: () => Promise<{ ok: boolean; roots: Record<string, string> }>
+    onRootGranted: (callback: (detail: { token: string; rootFileUrl: string }) => void) => () => void
+    /** Omnibox paths and file:// URLs. persistent is false for private workspaces. */
+    open: (inputs: string[], persistent: boolean) => Promise<LocalOpenResult>
+    /** Files dropped on Vast's own chrome. */
+    openDropped: (files: File[], persistent: boolean) => Promise<LocalOpenResult>
+    openDialog: (mode: 'file' | 'folder', persistent: boolean) => Promise<LocalOpenResult>
   }
   pdf: {
     onCapture: (callback: (event: PdfCaptureEvent) => void) => () => void
     captures: (guestWebContentsId: number) => Promise<{ ok: boolean; captures?: PdfCaptureEvent[]; error?: string }>
     openLocalFile: (file: File) => Promise<{ ok: boolean; viewerUrl?: string; error?: string }>
+    /** Saves the document with its filled-in form fields (PDF.js saveDocument bytes). */
+    saveEdited: (id: string, filename: string, bytes: Uint8Array) => Promise<{ ok: boolean; canceled?: boolean; error?: string }>
     info: (id: string) => Promise<{ ok: boolean; resource?: PdfResourceInfo; error?: string }>
     readRange: (id: string, begin: number, end: number) => Promise<{ ok: boolean; data?: Uint8Array; error?: string }>
     save: (id: string, filename?: string) => Promise<{ ok: boolean; canceled?: boolean; error?: string }>
@@ -1236,7 +1519,6 @@ export interface VastApi {
       releaseRepo: string
       updaterEnabled: boolean
       updaterReason: string
-      obfuscationEnabled: boolean
       privateBuild: boolean
       packaged: boolean
       labsEnabled: boolean

@@ -30,3 +30,13 @@ export function normalizeShortcutKey(key: string): string {
   if (normalized === 'space') return ' '
   return normalized
 }
+
+/**
+ * Commands a page may handle first, as Chrome lets pages override them
+ * (editors use Ctrl+S, Ctrl+O, Ctrl+U and Ctrl+F). Tab and window commands
+ * stay with the browser.
+ */
+export const PAGE_FIRST_SHORTCUTS: ReadonlySet<string> = new Set(['findInPage', 'findNext', 'findPrevious', 'print', 'openFile', 'savePage', 'viewSource'])
+
+/** How long main waits for a page to report that it handled such a key. */
+export const PAGE_FIRST_SHORTCUT_WAIT_MS = 150

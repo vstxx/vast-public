@@ -41,7 +41,6 @@ jobs:
       VAST_RELEASE_REPO: vstxx/vast-public
       VAST_RELEASE_COMMIT: ${{ github.sha }}
       VAST_UPDATE_ENABLED: '1'
-      VAST_OBFUSCATE: '1'
       VAST_RELAY_ENABLED: '1'
       VAST_RELAY_ENVIRONMENT: production
     steps:
@@ -90,7 +89,7 @@ jobs:
         with:
           name: vast-linux-appimage
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 3
           path: |
             release/Vast-*-x86_64.AppImage
             release/latest-linux.yml

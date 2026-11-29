@@ -1,7 +1,13 @@
 import { copyFile, mkdir, readFile, readdir, rename, rm, stat, unlink, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { applyRendererProfileMutation, diffNativeProfile, hasNativeProfileMutation, sameProfileValue } from '../shared/profile-mutations'
+import { NativeProfileBackend, NativeProfileError } from './profile-backend'
+import { profileDatabaseDirectory } from '../shared/profile-files'
+import { sanitizeTabHistory } from '../shared/tab-history'
+import { sanitizeCustomSearchEngines } from '../shared/custom-search-engines'
 import { performance } from 'node:perf_hooks'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
-import { DEFAULT_DATA, STORAGE_SCHEMA_VERSION } from '../shared/constants'
+import { DEFAULT_DATA, SEARCH_ENGINES, STORAGE_SCHEMA_VERSION } from '../shared/constants'
 import { ONBOARDING_STATE_REVISION, profileShowsEstablishedUse } from '../shared/onboarding'
 import { migrateLegacyInternalTab, migrateLegacySessionSnapshot, stripRetiredReaderState } from '../shared/legacy-internal-url-migration'
 import { resolveLayoutMode } from '../shared/layout-mode'
@@ -13,7 +19,7 @@ import type { BrowserImportCommitReceipt, BrowserImportExtensionReceipt } from '
 import { dataFilePath, vastDataPath } from './data-path'
 import { recordStorageWrite } from './performance-probe'
 import { SerializedTaskQueue } from './serialized-task-queue'
-import { readTextWithRetry } from './storage-read-retry'
+import { isTransientStorageReadError, readTextWithRetry } from './storage-read-retry'
 
 const storageFileName = 'vast-data.json'
 const storageBackupFolderName = 'storage-backups'
@@ -41,7 +47,14 @@ const arrayLimits = {
   recentCommandIds: 32
 } as const
 let cachedData: PersistedData | null = null
-let lastWrittenSerialized: string | null = null
+let startupLoad: Promise<PersistedData> | undefined
+let nativeBackend: NativeProfileBackend | undefined
+let nativeRevision = 0
+let lastCompatibilityRevision = 0
+
+function backend(): NativeProfileBackend {
+  return nativeBackend ??= new NativeProfileBackend(vastDataPath())
+}
 let lastRollingBackupAt = 0
 let lastRecoveryState: StorageRecoveryState = { active: false }
 
@@ -121,6 +134,11 @@ export function assertStorageTextSize(raw: string): void {
   }
 }
 
+function parseProfileJson(raw: string): unknown {
+  assertStorageTextSize(raw)
+  return JSON.parse(raw.replace(/^\uFEFF/, '')) as unknown
+}
+
 async function safeBackupInfo(id: string): Promise<StorageBackupInfo | null> {
   try {
     assertBackupId(id)
@@ -150,17 +168,11 @@ async function trimBackups(kind: StorageBackupInfo['kind'], keep: number): Promi
 }
 
 async function copyActiveStorageToBackup(kind: StorageBackupInfo['kind']): Promise<StorageBackupInfo | null> {
-  const source = storagePath()
+  if (!cachedData) return null
   const directory = storageBackupDir()
   const id = backupId(kind)
   const target = join(directory, id)
-  try {
-    await stat(source)
-  } catch {
-    return null
-  }
-  await mkdir(directory, { recursive: true })
-  await copyFile(source, target)
+  await writeNativeSnapshot(target)
   if (kind === 'rolling') await trimBackups('rolling', maxRollingBackups)
   if (kind === 'manual') await trimBackups('manual', maxManualBackups)
   return safeBackupInfo(id)
@@ -170,7 +182,8 @@ export async function createStorageBackup(kind: StorageBackupInfo['kind'] = 'man
   if (!['rolling', 'manual', 'invalid', 'pre-import', 'pre-restore'].includes(kind)) {
     throw new Error('Invalid backup kind.')
   }
-  return copyActiveStorageToBackup(kind)
+  await loadData()
+  return durableSaveQueue.run(() => copyActiveStorageToBackup(kind))
 }
 
 export async function listStorageBackups(): Promise<StorageBackupInfo[]> {
@@ -200,12 +213,16 @@ function boundedArray<T>(
   fallback: T[],
   key: keyof typeof arrayLimits,
   maxItemBytes = 128 * 1024,
-  guard: (item: unknown) => item is T = (_item): _item is T => true
+  guard: (item: unknown) => item is T = (_item): _item is T => true,
+  previous?: T[]
 ): T[] {
+  if (value === previous && previous) return previous
   if (!Array.isArray(value)) return fallback
+  const trusted = previous && new Set(previous)
   const next: T[] = []
   for (const item of value.slice(0, arrayLimits[key])) {
     try {
+      if (trusted?.has(item)) { next.push(item); continue }
       if (!guard(item)) continue
       const serialized = JSON.stringify(item)
       if (serialized.length <= maxItemBytes) next.push(JSON.parse(serialized) as T)
@@ -309,6 +326,7 @@ const entityGuards = {
       (item.muted === undefined || typeof item.muted === 'boolean') &&
       ['idle', 'loading', 'error'].includes(String(item.status)) && ['active', 'sleeping', 'discarded', 'crashed'].includes(String(item.lifecycle)) &&
       finiteNumber(item.progress, 0, 1) && typeof item.canGoBack === 'boolean' && typeof item.canGoForward === 'boolean' && finiteNumber(item.zoom, 0.25, 5) &&
+      (item.history === undefined || sanitizeTabHistory(item.history) !== undefined) &&
       finiteNumber(item.lastAccessedAt) && finiteNumber(item.createdAt)
   },
   recentlyClosed(item: unknown): item is PersistedData['recentlyClosedTabs'][number] {
@@ -376,7 +394,19 @@ const enumSettings = new Map<string, ReadonlySet<string>>([
   ['privacy.fingerprintingProtection', new Set(['standard', 'strict', 'maximum'])],
   ['privacy.webRtcPolicy', new Set(['public-interface-only', 'default', 'disabled'])],
   ['spoofing.browserProfile', new Set(['chrome-windows', 'chrome-macos', 'firefox-windows', 'safari-macos', 'custom'])],
-  ['spoofing.location.mode', new Set(['off', 'fixed'])]
+  ['spoofing.location.mode', new Set(['off', 'fixed'])],
+  ['security.secureDns', new Set(['automatic', 'off', 'cloudflare', 'google', 'quad9', 'custom'])],
+  ...[
+    'permissionCamera',
+    'permissionMicrophone',
+    'permissionLocation',
+    'permissionNotifications',
+    'permissionClipboard',
+    'permissionFullscreen',
+    'permissionPointerLock',
+    'permissionKeyboardLock',
+    'permissionWindowManagement'
+  ].map((key) => [`security.${key}`, new Set(['allow', 'ask', 'block'])] as const)
 ])
 
 function sanitizeSettingsNode(input: unknown, fallback: unknown, path = ''): unknown {
@@ -404,6 +434,7 @@ function sanitizeBrowserSettings(value: unknown): BrowserSettings {
   const source = isRecord(value) ? value : {}
   const security = isRecord(source.security) ? source.security : {}
   next.security.sitePermissions = sanitizeSitePermissions(security.sitePermissions)
+  next.customSearchEngines = sanitizeCustomSearchEngines(source.customSearchEngines, new Set(SEARCH_ENGINES.map((engine) => engine.shortcut)))
   next.advanced.ramLimitMb = sanitizeRamLimitMb(next.advanced.ramLimitMb)
   next.layoutMode = resolveLayoutMode(next.layoutMode, next.advanced.experimentalFeatures)
   next.sidePanel.width = Math.min(520, Math.max(304, Math.round(next.sidePanel.width)))
@@ -435,11 +466,11 @@ function deriveLegacyRamLimitMb(advanced: Record<string, unknown> | undefined): 
 
 function sanitizeSitePermissions(value: unknown): SitePermissionOverride[] {
   if (!Array.isArray(value)) return []
-  const knownPermissions = new Set(['camera', 'microphone', 'media', 'geolocation', 'notifications', 'clipboard', 'fullscreen'])
+  const knownPermissions = new Set(['camera', 'microphone', 'media', 'geolocation', 'notifications', 'clipboard', 'fullscreen', 'pointer-lock', 'keyboard-lock', 'window-management', 'local-network', 'loopback-network', 'screen-wake-lock', 'storage-access', 'speaker-selection', 'file-editing', 'usb', 'hid', 'serial', 'bluetooth'])
   const next: SitePermissionOverride[] = []
   for (const item of value.slice(0, 500)) {
     if (!isRecord(item)) continue
-    const { origin, workspaceId, permission, setting, updatedAt } = item
+    const { origin, workspaceId, permission, setting, updatedAt, embeddingOrigin } = item
     if (typeof origin !== 'string' || !origin.startsWith('https://') && !origin.startsWith('http://')) continue
     if (typeof permission !== 'string' || !knownPermissions.has(permission)) continue
     if (setting !== 'allow' && setting !== 'block') continue
@@ -448,7 +479,8 @@ function sanitizeSitePermissions(value: unknown): SitePermissionOverride[] {
       workspaceId: optionalId(workspaceId) ? workspaceId as string | undefined : undefined,
       permission: permission as SitePermissionOverride['permission'],
       setting,
-      updatedAt: typeof updatedAt === 'number' && Number.isFinite(updatedAt) ? updatedAt : Date.now()
+      updatedAt: typeof updatedAt === 'number' && Number.isFinite(updatedAt) ? updatedAt : Date.now(),
+      ...(permission === 'storage-access' && typeof embeddingOrigin === 'string' && /^https?:\/\/[^/\s]{1,253}$/.test(embeddingOrigin) ? { embeddingOrigin } : {})
     })
   }
   return next
@@ -481,8 +513,7 @@ export function isPersistedData(value: unknown): value is PersistedData {
   )
 }
 
-export function migrateData(data: PersistedData): PersistedData {
-  const fallback = cloneDefaultData()
+function settingsForMigration(data: PersistedData): BrowserSettings {
   const legacyAdvanced = isRecord(data.settings?.advanced) ? data.settings.advanced : undefined
   const nextRamLimitMb =
     legacyAdvanced && 'ramLimitMb' in legacyAdvanced
@@ -507,8 +538,14 @@ export function migrateData(data: PersistedData): PersistedData {
     newTabInput.background = legacyBackgrounds[legacyAppearance.backgroundStyle] ?? DEFAULT_DATA.settings.newTab.background
     settingsInput.newTab = newTabInput
   }
-  const sanitizedSettings = sanitizeBrowserSettings(settingsInput)
-  sanitizedSettings.advanced.ramLimitMb = nextRamLimitMb
+  const settings = sanitizeBrowserSettings(settingsInput)
+  settings.advanced.ramLimitMb = nextRamLimitMb
+  return settings
+}
+
+export function migrateData(data: PersistedData, previous?: PersistedData): PersistedData {
+  const fallback = previous ? DEFAULT_DATA : cloneDefaultData()
+  const sanitizedSettings = previous?.settings === data.settings ? previous.settings : settingsForMigration(data)
   // Profiles stored before onboarding existed have no record and count as
   // completed; fresh profiles keep DEFAULT_DATA's `completed: false`. Records
   // written by older builds (no revision) that are still incomplete on an
@@ -551,10 +588,10 @@ export function migrateData(data: PersistedData): PersistedData {
     merged.activeWorkspaceId = merged.workspaces[0]?.id ?? fallback.activeWorkspaceId
   }
 
-  merged.workspaces = boundedArray(merged.workspaces, fallback.workspaces, 'workspaces', 24 * 1024, entityGuards.workspace)
-    .map((workspace) => ({
+  merged.workspaces = boundedArray(merged.workspaces, fallback.workspaces, 'workspaces', 24 * 1024, entityGuards.workspace, previous?.workspaces)
+    .map((workspace) => workspace.identity ? workspace : ({
       ...workspace,
-      identity: workspace.identity ?? {
+      identity: {
         sessionMode: workspace.isPrivate ? 'ephemeral' : 'isolated',
         proxyMode: 'system',
         proxyServer: '',
@@ -563,30 +600,30 @@ export function migrateData(data: PersistedData): PersistedData {
     }))
   if (merged.workspaces.length === 0) merged.workspaces = fallback.workspaces
   const workspaceIds = new Set(merged.workspaces.map((item) => item.id))
-  merged.tabGroups = boundedArray(merged.tabGroups, fallback.tabGroups, 'tabGroups', 16 * 1024, entityGuards.tabGroup)
+  merged.tabGroups = boundedArray(merged.tabGroups, fallback.tabGroups, 'tabGroups', 16 * 1024, entityGuards.tabGroup, previous?.tabGroups)
     .filter((group) => workspaceIds.has(group.workspaceId))
   const groupIds = new Set(merged.tabGroups.map((item) => item.id))
-  merged.tabs = boundedArray(merged.tabs, fallback.tabs, 'tabs', 32 * 1024, entityGuards.tab)
+  merged.tabs = boundedArray(merged.tabs, fallback.tabs, 'tabs', 32 * 1024, entityGuards.tab, previous?.tabs)
     .filter((tab) => workspaceIds.has(tab.workspaceId) && (!tab.identityWorkspaceId || workspaceIds.has(tab.identityWorkspaceId)) && (!tab.groupId || groupIds.has(tab.groupId)))
     .map(migrateLegacyInternalTab)
-  merged.recentlyClosedTabs = boundedArray(merged.recentlyClosedTabs, fallback.recentlyClosedTabs, 'recentlyClosedTabs', 16 * 1024, entityGuards.recentlyClosed)
+  merged.recentlyClosedTabs = boundedArray(merged.recentlyClosedTabs, fallback.recentlyClosedTabs, 'recentlyClosedTabs', 16 * 1024, entityGuards.recentlyClosed, previous?.recentlyClosedTabs)
     .filter((tab) => workspaceIds.has(tab.workspaceId))
     .map(migrateLegacyInternalTab)
-  merged.bookmarks = boundedArray(merged.bookmarks, fallback.bookmarks, 'bookmarks', 16 * 1024, entityGuards.bookmark)
-  merged.bookmarkFolders = boundedArray(merged.bookmarkFolders, fallback.bookmarkFolders, 'bookmarkFolders', 8 * 1024, entityGuards.bookmarkFolder)
-  merged.history = boundedArray(merged.history, fallback.history, 'history', 16 * 1024, entityGuards.history)
-  merged.downloads = boundedArray(merged.downloads, fallback.downloads, 'downloads', 16 * 1024, entityGuards.download)
-  merged.notes = boundedArray(merged.notes, fallback.notes, 'notes', 256 * 1024, entityGuards.note)
-  merged.readingList = boundedArray(merged.readingList, fallback.readingList, 'readingList', 24 * 1024, entityGuards.readingList)
-  merged.quickLinks = boundedArray(merged.quickLinks, fallback.quickLinks, 'quickLinks', 8 * 1024, entityGuards.quickLink)
-  merged.siteMemory = boundedArray(merged.siteMemory, fallback.siteMemory, 'siteMemory', 24 * 1024, entityGuards.siteMemory)
+  merged.bookmarks = boundedArray(merged.bookmarks, fallback.bookmarks, 'bookmarks', 16 * 1024, entityGuards.bookmark, previous?.bookmarks)
+  merged.bookmarkFolders = boundedArray(merged.bookmarkFolders, fallback.bookmarkFolders, 'bookmarkFolders', 8 * 1024, entityGuards.bookmarkFolder, previous?.bookmarkFolders)
+  merged.history = boundedArray(merged.history, fallback.history, 'history', 16 * 1024, entityGuards.history, previous?.history)
+  merged.downloads = boundedArray(merged.downloads, fallback.downloads, 'downloads', 16 * 1024, entityGuards.download, previous?.downloads)
+  merged.notes = boundedArray(merged.notes, fallback.notes, 'notes', 256 * 1024, entityGuards.note, previous?.notes)
+  merged.readingList = boundedArray(merged.readingList, fallback.readingList, 'readingList', 24 * 1024, entityGuards.readingList, previous?.readingList)
+  merged.quickLinks = boundedArray(merged.quickLinks, fallback.quickLinks, 'quickLinks', 8 * 1024, entityGuards.quickLink, previous?.quickLinks)
+  merged.siteMemory = boundedArray(merged.siteMemory, fallback.siteMemory, 'siteMemory', 24 * 1024, entityGuards.siteMemory, previous?.siteMemory)
     .map(stripRetiredReaderState)
-  merged.todos = boundedArray(merged.todos, fallback.todos, 'todos', 8 * 1024, entityGuards.todo)
-  merged.macros = boundedArray(merged.macros, fallback.macros, 'macros', 64 * 1024, entityGuards.macro)
-  merged.macroLogs = boundedArray(merged.macroLogs, fallback.macroLogs, 'macroLogs', 16 * 1024, entityGuards.macroLog)
-  merged.sessionSnapshots = boundedArray(merged.sessionSnapshots, fallback.sessionSnapshots, 'sessionSnapshots', 128 * 1024, entityGuards.sessionSnapshot)
+  merged.todos = boundedArray(merged.todos, fallback.todos, 'todos', 8 * 1024, entityGuards.todo, previous?.todos)
+  merged.macros = boundedArray(merged.macros, fallback.macros, 'macros', 64 * 1024, entityGuards.macro, previous?.macros)
+  merged.macroLogs = boundedArray(merged.macroLogs, fallback.macroLogs, 'macroLogs', 16 * 1024, entityGuards.macroLog, previous?.macroLogs)
+  merged.sessionSnapshots = boundedArray(merged.sessionSnapshots, fallback.sessionSnapshots, 'sessionSnapshots', 128 * 1024, entityGuards.sessionSnapshot, previous?.sessionSnapshots)
     .map(migrateLegacySessionSnapshot)
-  merged.recentCommandIds = boundedArray(merged.recentCommandIds, fallback.recentCommandIds, 'recentCommandIds', 1024, safeId)
+  merged.recentCommandIds = boundedArray(merged.recentCommandIds, fallback.recentCommandIds, 'recentCommandIds', 1024, safeId, previous?.recentCommandIds)
 
   const activeWorkspace = merged.workspaces.find((workspace) => workspace.id === merged.activeWorkspaceId)
   const primaryTabId = merged.splitView.primaryTabId ?? activeWorkspace?.activeTabId
@@ -613,13 +650,26 @@ export function migrateData(data: PersistedData): PersistedData {
   if (!merged.workspaces.some((workspace) => workspace.id === merged.activeWorkspaceId)) {
     merged.activeWorkspaceId = merged.workspaces[0]?.id ?? fallback.activeWorkspaceId
   }
-
+  const privateIds = new Set(merged.workspaces.filter((workspace) => workspace.isPrivate || workspace.identity?.sessionMode === 'ephemeral').map((workspace) => workspace.id))
+  if (privateIds.size) {
+    merged.tabs = merged.tabs.filter((tab) => !privateIds.has(tab.workspaceId) && (!tab.identityWorkspaceId || !privateIds.has(tab.identityWorkspaceId)))
+    merged.recentlyClosedTabs = merged.recentlyClosedTabs.filter((tab) => !privateIds.has(tab.workspaceId))
+    merged.history = merged.history.filter((entry) => !entry.workspaceId || !privateIds.has(entry.workspaceId))
+    merged.sessionSnapshots = merged.sessionSnapshots.filter((entry) => !entry.workspaceId || !privateIds.has(entry.workspaceId))
+  }
+  // Keep unchanged collections available by identity for the next mutation.
+  if (previous) {
+    for (const name of Object.keys(arrayLimits) as Array<keyof typeof arrayLimits>) {
+      if (sameProfileValue(merged[name], previous[name])) Object.assign(merged, { [name]: previous[name] })
+    }
+  }
+  delete merged.startupRecovery
   return merged
 }
 
-export function normalizePersistedData(value: unknown): PersistedData {
+export function normalizePersistedData(value: unknown, previous?: PersistedData): PersistedData {
   if (!isPersistedData(value)) throw new StorageSchemaError('Stored data does not match the Vast storage schema.')
-  return migrateData(value)
+  return migrateData(value, previous)
 }
 
 class StorageSchemaError extends Error {
@@ -635,8 +685,7 @@ async function findLatestValidStorageBackup(): Promise<{ backup: StorageBackupIn
   for (const backup of backups) {
     try {
       const raw = await readTextWithRetry(backup.path)
-      assertStorageTextSize(raw)
-      return { backup, data: normalizePersistedData(JSON.parse(raw) as unknown) }
+      return { backup, data: normalizePersistedData(parseProfileJson(raw)) }
     } catch (error) {
       console.warn(`[storage] Skipping invalid recovery backup ${backup.id}:`, error)
     }
@@ -654,7 +703,6 @@ async function recoverCorruptStorage(file: string, raw: string, error: unknown):
   }
 
   const next = restored?.data ?? cloneDefaultData()
-  await saveData(next)
   lastRecoveryState = {
     active: true,
     reason: error instanceof Error ? error.message : String(error),
@@ -670,32 +718,118 @@ async function recoverCorruptStorage(file: string, raw: string, error: unknown):
 
 export async function loadData(): Promise<PersistedData> {
   if (cachedData) return cachedData
+  startupLoad ??= initializeProfile().catch((error) => {
+    startupLoad = undefined
+    throw error
+  })
+  return startupLoad
+}
+
+async function initializeProfile(): Promise<PersistedData> {
+  let snapshot
+  try {
+    snapshot = await backend().read()
+    if (snapshot.data) {
+      const normalized = normalizePersistedData(snapshot.data)
+      const repair = diffNativeProfile(snapshot.data, normalized)
+      nativeRevision = hasNativeProfileMutation(repair)
+        ? (await backend().commit(snapshot.revision, repair)).revision : snapshot.revision
+      cachedData = normalized
+      return normalized
+    }
+  } catch (error) {
+    if (!(error instanceof NativeProfileError && error.code === 'corrupt') && !(error instanceof StorageSchemaError)) throw error
+    await backend().stop()
+    const active = join(vastDataPath(), profileDatabaseDirectory)
+    const rejected = active + '.invalid-' + randomUUID()
+    await rename(active, rejected)
+    // Quarantine the complete database and WAL together before recovery.
+    lastRecoveryState = { active: true, reason: String(error), rejectedPath: active, backupPath: rejected, occurredAt: Date.now() }
+    const restored = await findLatestValidStorageBackup()
+    snapshot = await backend().read()
+    const compatibilityTimestamp = await stat(storagePath()).then((info) => info.mtimeMs, () => 0)
+    if (restored && restored.backup.createdAt > compatibilityTimestamp) {
+      return initializeSnapshot(restored.data, snapshot.revision)
+    }
+  }
 
   const file = storagePath()
-  let raw: string
+  let next: PersistedData
   try {
-    raw = await readTextWithRetry(file)
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-    cachedData = cloneDefaultData()
-    await saveData(cachedData)
-    return cachedData
-  }
-
-  try {
-    assertStorageTextSize(raw)
-    const parsed = JSON.parse(raw) as unknown
-    const parsedSchemaVersion = isRecord(parsed) && typeof parsed.schemaVersion === 'number' ? parsed.schemaVersion : -1
-    cachedData = normalizePersistedData(parsed)
-    if (cachedData.schemaVersion === parsedSchemaVersion) lastWrittenSerialized = JSON.stringify(cachedData)
-    if (cachedData.schemaVersion !== parsedSchemaVersion) {
-      await saveData(cachedData)
+    const raw = await readTextWithRetry(file)
+    try {
+      next = normalizePersistedData(parseProfileJson(raw))
+    } catch (error) {
+      if (!isStorageCorruptionError(error)) throw error
+      next = await recoverCorruptStorage(file, raw, error)
     }
-    return cachedData
   } catch (error) {
-    if (!isStorageCorruptionError(error)) throw error
-    return recoverCorruptStorage(file, raw, error)
+    if (fileErrorCode(error) !== 'ENOENT') throw error
+    next = cloneDefaultData()
   }
+  return initializeSnapshot(next, snapshot.revision)
+}
+
+function fileErrorCode(error: unknown): string | undefined {
+  return (error as NodeJS.ErrnoException | undefined)?.code
+}
+
+async function initializeSnapshot(data: PersistedData, revision: number): Promise<PersistedData> {
+  nativeRevision = (await backend().commit(revision, diffNativeProfile(null, data))).revision
+  try {
+    await writeNativeSnapshot(storagePath())
+    lastCompatibilityRevision = nativeRevision
+  } catch (error) { console.warn('[storage] Could not refresh the compatibility snapshot:', error) }
+  cachedData = data
+  return data
+}
+
+async function writeNativeSnapshot(file: string): Promise<void> {
+  const temp = file + '.' + randomUUID() + '.tmp'
+  await mkdir(dirname(file), { recursive: true })
+  try {
+    await backend().snapshot(temp)
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await rename(temp, file)
+        break
+      } catch (error) {
+        if (attempt >= 4 || !isTransientStorageReadError(error)) throw error
+        await delay(35 * (attempt + 1))
+      }
+    }
+  } finally {
+    await unlink(temp).catch(() => undefined)
+  }
+}
+
+/** JSON is the portable backup and downgrade format. SQLite owns live writes. */
+export async function checkpointProfileCompatibility(destination?: string): Promise<void> {
+  await loadData()
+  await durableSaveQueue.run(async () => {
+    if (destination || lastCompatibilityRevision !== nativeRevision) {
+      await writeNativeSnapshot(destination ?? storagePath())
+      if (!destination) lastCompatibilityRevision = nativeRevision
+    }
+  })
+}
+
+export async function closeProfileStorage(): Promise<void> {
+  const active = nativeBackend
+  if (!active) return
+  try {
+    if (cachedData) await checkpointProfileCompatibility()
+    await durableSaveQueue.run(() => backend().checkpoint())
+  } finally {
+    await active.stop()
+    if (nativeBackend === active) nativeBackend = undefined
+  }
+}
+
+async function verifiedProfile(): Promise<PersistedData> {
+  const snapshot = await backend().read()
+  if (snapshot.revision !== nativeRevision || !snapshot.data) throw new Error('Profile storage readback revision did not match.')
+  return normalizePersistedData(snapshot.data)
 }
 
 async function backupRejectedStorageFile(file: string, expectedRaw: string): Promise<StorageBackupInfo | null> {
@@ -714,19 +848,58 @@ async function backupRejectedStorageFile(file: string, expectedRaw: string): Pro
   }
 }
 
-// Downloads are main-owned. Merge at execution time so queued renderer saves and
-// simultaneous download completions cannot overwrite a newer transfer state.
-let mainDownloads: DownloadItem[] | undefined
-
-export async function saveRendererData(data: PersistedData): Promise<void> {
+export async function saveRendererData(data: PersistedData, prepare?: (current: PersistedData, incoming: PersistedData) => PersistedData): Promise<PersistedData> {
   await loadData()
-  await durableSaveQueue.run(async () => {
+  return durableSaveQueue.run(async () => {
     const current = cachedData!
     if (JSON.stringify(data.importState ?? null) !== JSON.stringify(current.importState ?? null)) {
       throw new Error('Stale or modified storage import state or generation; reload the latest Vast data before saving.')
     }
-    mainDownloads ??= current.downloads
-    await writeData({ ...data, downloads: mainDownloads })
+    // Site permission decisions are main-owned (prompts, Site information and
+    // Settings all change them through main). A renderer autosave carries a
+    // copy that may predate the latest decision; keep the stored list so a
+    // concurrent prompt answer is never lost.
+    const merged = {
+      ...data,
+      downloads: current.downloads,
+      settings: { ...data.settings, security: { ...data.settings.security, sitePermissions: current.settings.security.sitePermissions } }
+    }
+    await writeData(prepare?.(current, merged) ?? merged)
+    return cachedData!
+  })
+}
+
+export async function commitRendererProfileMutation(
+  change: unknown,
+  prepare?: (current: PersistedData, incoming: PersistedData) => PersistedData
+): Promise<PersistedData> {
+  await loadData()
+  return durableSaveQueue.run(async () => {
+    const current = cachedData!
+    const merged = applyRendererProfileMutation(current, change)
+    await writeData(prepare?.(current, merged) ?? merged)
+    return cachedData!
+  })
+}
+
+/**
+ * The only writer of durable site permission decisions. Runs inside the same
+ * serialized queue as every other save, against the latest stored data, so
+ * concurrent prompt answers and Settings edits cannot overwrite each other.
+ */
+export async function mutateSitePermissions(
+  mutate: (current: readonly SitePermissionOverride[]) => SitePermissionOverride[]
+): Promise<PersistedData> {
+  await loadData()
+  return durableSaveQueue.run(async () => {
+    const current = cachedData!
+    const sitePermissions = sanitizeSitePermissions(mutate(current.settings.security.sitePermissions))
+    const next: PersistedData = {
+      ...current,
+      settings: { ...current.settings, security: { ...current.settings.security, sitePermissions } }
+    }
+    await writeData(next)
+    return cachedData!
   })
 }
 
@@ -735,50 +908,41 @@ function importGeneration(data: PersistedData | null): number {
 }
 
 async function writeData(data: PersistedData, allowGenerationAdvance = false): Promise<void> {
-  const writeStartedAt = performance.now()
+  const started = performance.now()
   const expectedGeneration = importGeneration(cachedData)
-  const proposedGeneration = importGeneration(data)
-  if (proposedGeneration !== expectedGeneration + (allowGenerationAdvance ? 1 : 0)) {
+  if (importGeneration(data) !== expectedGeneration + (allowGenerationAdvance ? 1 : 0)) {
     throw new Error('Stale or invalid storage import generation; reload the latest Vast data before saving.')
   }
-  const next = normalizePersistedData(mainDownloads ? { ...data, downloads: mainDownloads } : data)
-  const file = storagePath()
-  const tmp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`
-  const serialized = JSON.stringify(next)
-  if (serialized === lastWrittenSerialized) return
-  assertStorageTextSize(`${serialized}\n`)
-  await mkdir(dirname(file), { recursive: true })
-  await writeFile(tmp, `${serialized}\n`, { encoding: 'utf8', flush: true })
+  const next = normalizePersistedData(data, cachedData ?? undefined)
+  const change = diffNativeProfile(cachedData, next)
+  if (!hasNativeProfileMutation(change)) return
   let rollingBackupCreated = false
   if (Date.now() - lastRollingBackupAt >= rollingBackupIntervalMs) {
     await copyActiveStorageToBackup('rolling').then((backup) => {
       rollingBackupCreated = Boolean(backup)
       if (backup) lastRollingBackupAt = Date.now()
-    }).catch((error) => {
-      console.warn('[storage] Could not create rolling backup before save:', error)
-    })
+    }).catch((error) => console.warn('[storage] Could not create rolling backup before save:', error))
   }
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      await rename(tmp, file)
-      break
-    } catch (error) {
-      if (attempt >= 4) {
-        await unlink(tmp).catch(() => undefined)
-        throw error
-      }
-      await delay(35 * (attempt + 1))
-    }
-  }
+  nativeRevision = (await backend().commit(nativeRevision, change)).revision
   cachedData = next
-  lastWrittenSerialized = serialized
-  recordStorageWrite(Buffer.byteLength(serialized) + 1, performance.now() - writeStartedAt, rollingBackupCreated)
+  recordStorageWrite(Buffer.byteLength(JSON.stringify(change)), performance.now() - started, rollingBackupCreated)
 }
 
 const durableSaveQueue = new SerializedTaskQueue()
 
 export async function saveData(data: PersistedData): Promise<void> {
+  await loadData()
   await durableSaveQueue.run(() => writeData(data))
+}
+
+export async function mutateProfileData(change: (current: PersistedData) => PersistedData): Promise<PersistedData> {
+  await loadData()
+  return durableSaveQueue.run(async () => {
+    const current = cachedData!
+    const next = change(current)
+    if (next !== current) await writeData(next)
+    return cachedData!
+  })
 }
 
 export async function commitImportData(
@@ -791,9 +955,7 @@ export async function commitImportData(
     const current = cachedData!
     const prior = current.importState?.receipt
     if (prior?.operationId === operationId) {
-      const verified = await readTextWithRetry(storagePath())
-      assertStorageTextSize(verified)
-      const disk = normalizePersistedData(JSON.parse(verified) as unknown)
+      const disk = await verifiedProfile()
       if (disk.importState?.receipt?.operationId !== operationId ||
           disk.importState.generation !== current.importState?.generation) {
         throw new Error('Import receipt readback does not match current storage.')
@@ -816,11 +978,9 @@ export async function commitImportData(
       }
     }
     await writeData(candidate, true)
-    const verified = await readTextWithRetry(storagePath())
-    assertStorageTextSize(verified)
-    const disk = normalizePersistedData(JSON.parse(verified) as unknown)
+    const disk = await verifiedProfile()
     if (disk.importState?.receipt?.operationId !== operationId || disk.importState.generation !== generation ||
-        JSON.stringify(disk) !== JSON.stringify(cachedData)) {
+        !sameProfileValue(disk, cachedData)) {
       throw new Error('Import write readback did not match the committed candidate.')
     }
     return { data: disk, receipt: result.receipt, generation }
@@ -851,10 +1011,8 @@ export async function recordImportExtensionResult(operationId: string, result: B
       }
     }
     await writeData(candidate)
-    const verified = await readTextWithRetry(storagePath())
-    assertStorageTextSize(verified)
-    const disk = normalizePersistedData(JSON.parse(verified) as unknown)
-    if (JSON.stringify(disk.importState) !== JSON.stringify(candidate.importState)) throw new Error('Extension import result readback failed.')
+    const disk = await verifiedProfile()
+    if (!sameProfileValue(disk.importState, candidate.importState)) throw new Error('Extension import result readback failed.')
     return result
   })
 }
@@ -866,46 +1024,52 @@ export async function recordImportExtensionResult(operationId: string, result: B
  * Files that cannot be parsed are left untouched and reported.
  */
 export async function scrubHistoryFromStorageBackups(): Promise<{ scrubbed: number; skipped: number }> {
-  return durableSaveQueue.run(async () => {
-    let scrubbed = 0
-    let skipped = 0
-    for (const backup of await listStorageBackups()) {
-      try {
-        const raw = await readFile(backup.path, 'utf8')
-        const parsed = JSON.parse(raw) as unknown
-        if (!isRecord(parsed) || !Array.isArray(parsed.history)) {
-          skipped += 1
-          continue
-        }
-        if (parsed.history.length === 0) continue
-        const tmp = `${backup.path}.${process.pid}.${Date.now()}.tmp`
-        await writeFile(tmp, `${JSON.stringify({ ...parsed, history: [] })}
-`, { encoding: 'utf8', flush: true })
-        await rename(tmp, backup.path)
-        scrubbed += 1
-      } catch {
-        skipped += 1
-      }
-    }
-    return { scrubbed, skipped }
-  })
+  await loadData()
+  return durableSaveQueue.run(scrubStoredHistory)
 }
 
-export async function clearHistory(): Promise<PersistedData> {
-  const data = await loadData()
-  const next = { ...data, history: [] }
-  await saveData(next)
-  return next
+async function scrubStoredHistory(): Promise<{ scrubbed: number; skipped: number }> {
+  await backend().checkpoint()
+  await writeNativeSnapshot(storagePath())
+  lastCompatibilityRevision = nativeRevision
+  let scrubbed = 0
+  let skipped = 0
+  for (const backup of await listStorageBackups()) {
+    try {
+      const raw = await readFile(backup.path, 'utf8')
+      const parsed = parseProfileJson(raw)
+      if (!isRecord(parsed) || !Array.isArray(parsed.history)) {
+        skipped += 1
+        continue
+      }
+      if (parsed.history.length === 0) continue
+      const tmp = `${backup.path}.${process.pid}.${Date.now()}.tmp`
+      await writeFile(tmp, `${JSON.stringify({ ...parsed, history: [] })}
+`, { encoding: 'utf8', flush: true })
+      await rename(tmp, backup.path)
+      scrubbed += 1
+    } catch {
+      skipped += 1
+    }
+  }
+  return { scrubbed, skipped }
+}
+
+export async function clearHistory(): Promise<{ scrubbed: number; skipped: number }> {
+  await loadData()
+  return durableSaveQueue.run(async () => {
+    await writeData({ ...cachedData!, history: [] })
+    return scrubStoredHistory()
+  })
 }
 
 export async function upsertDownload(download: DownloadItem): Promise<void> {
   await loadData()
   await durableSaveQueue.run(async () => {
     const data = cachedData!
-    const downloads = (mainDownloads ?? data.downloads).filter((item) => item.id !== download.id)
+    const downloads = data.downloads.filter((item) => item.id !== download.id)
     downloads.unshift(download)
-    mainDownloads = downloads.slice(0, 200)
-    await writeData({ ...data, downloads: mainDownloads })
+    await writeData({ ...data, downloads: downloads.slice(0, 200) })
   })
 }
 
@@ -913,8 +1077,7 @@ export async function clearCompletedDownloads(): Promise<void> {
   await loadData()
   await durableSaveQueue.run(async () => {
     const data = cachedData!
-    const downloads = (mainDownloads ?? data.downloads).filter((item) => item.state !== 'completed' && item.state !== 'cancelled')
-    mainDownloads = downloads
+    const downloads = data.downloads.filter((item) => item.state !== 'completed' && item.state !== 'cancelled')
     await writeData({ ...data, downloads })
   })
 }
@@ -923,14 +1086,12 @@ export async function replaceDataFromImport(data: PersistedData): Promise<Persis
   const replacement = migrateData(data)
   await loadData()
   return durableSaveQueue.run(async () => {
-    await createStorageBackup('pre-import')
+    await copyActiveStorageToBackup('pre-import')
     const next: PersistedData = {
       ...replacement,
       importState: { generation: importGeneration(cachedData) + 1, phase: 'idle' }
     }
-    const priorDownloads = mainDownloads
-    mainDownloads = next.downloads
-    try { await writeData(next, true) } catch (error) { mainDownloads = priorDownloads; throw error }
+    await writeData(next, true)
     return cachedData!
   })
 }
@@ -938,20 +1099,17 @@ export async function replaceDataFromImport(data: PersistedData): Promise<Persis
 export async function restoreStorageBackup(id: string): Promise<PersistedData> {
   const file = backupPathForId(id)
   const raw = await readFile(file, 'utf8')
-  assertStorageTextSize(raw)
-  const parsed = JSON.parse(raw) as unknown
+  const parsed = parseProfileJson(raw)
   if (!isPersistedData(parsed)) throw new Error('Selected backup is not valid Vast data.')
   const restored = migrateData(parsed)
   await loadData()
   return durableSaveQueue.run(async () => {
-    await createStorageBackup('pre-restore')
+    await copyActiveStorageToBackup('pre-restore')
     const next: PersistedData = {
       ...restored,
       importState: { generation: importGeneration(cachedData) + 1, phase: 'idle' }
     }
-    const priorDownloads = mainDownloads
-    mainDownloads = next.downloads
-    try { await writeData(next, true) } catch (error) { mainDownloads = priorDownloads; throw error }
+    await writeData(next, true)
     return cachedData!
   })
 }

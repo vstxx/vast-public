@@ -38,6 +38,11 @@ test('local alpha refuses a public build or an enabled network updater', () => {
   assert.throws(() => assertAlphaMetadata({ ...valid, updateEnabled: true }, valid.version, sourceCommit), /network updater/i)
   assert.throws(() => assertAlphaMetadata({ ...valid, privateBuild: false }, valid.version, sourceCommit), /private/i)
   assert.throws(() => assertAlphaMetadata(valid, valid.version, 'b'.repeat(40)), /source commit/i)
+  // A Dev build for another machine is checked against its own channel.
+  const dev = { ...valid, releaseChannel: 'dev' }
+  assert.doesNotThrow(() => assertAlphaMetadata(dev, dev.version, sourceCommit, 'dev'))
+  assert.throws(() => assertAlphaMetadata(dev, dev.version, sourceCommit), /requested local alpha/i)
+  assert.throws(() => assertAlphaMetadata(valid, valid.version, sourceCommit, 'dev'), /requested local alpha/i)
 })
 
 test('local alpha refuses a profile inside the installation', () => {

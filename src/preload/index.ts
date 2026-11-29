@@ -58,9 +58,19 @@ ipcRenderer.on('vast:browser:open-tab', (_event, request: BrowserTabOpenRequest)
   tabOpenRequests.receive(request)
 })
 
+function subscribe<T>(channel: string, callback: (payload: T) => void): () => void {
+  const listener = (_event: Electron.IpcRendererEvent, payload: T) => callback(payload)
+  ipcRenderer.on(channel, listener)
+  return () => ipcRenderer.removeListener(channel, listener)
+}
+
 const api = {
   storage: {
     load: () => ipcRenderer.invoke('vast:storage:load') as Promise<PersistedData>,
+    loadStartup: () => ipcRenderer.invoke('vast:storage:startup'),
+    loadDeferred: () => ipcRenderer.invoke('vast:storage:deferred'),
+    commit: (change) => ipcRenderer.invoke('vast:storage:commit', change),
+    clearHistory: () => ipcRenderer.invoke('vast:storage:clear-history'),
     save: (data) => ipcRenderer.invoke('vast:storage:save', data) as Promise<{ ok: boolean; error?: string }>,
     flush: (data) => ipcRenderer.invoke('vast:storage:flush', data) as Promise<{ ok: boolean; error?: string }>,
     scrubHistoryBackups: () =>
@@ -75,6 +85,12 @@ const api = {
       }>,
     exportFullBackup: () => ipcRenderer.invoke('vast:storage:export-full'),
     importFullBackup: () => ipcRenderer.invoke('vast:storage:import-full'),
+    cancelFullBackup: () => ipcRenderer.invoke('vast:storage:cancel-full-backup'),
+    onBackupProgress: (callback) => {
+      const listener = (_event: Electron.IpcRendererEvent, progress: Parameters<typeof callback>[0]): void => callback(progress)
+      ipcRenderer.on('vast:storage:backup-progress', listener)
+      return () => ipcRenderer.removeListener('vast:storage:backup-progress', listener)
+    },
     onSitePermissionsChanged: (callback) => {
       const listener = (_event: Electron.IpcRendererEvent, permissions: Parameters<typeof callback>[0]): void => callback(permissions)
       ipcRenderer.on('vast:site-permissions-changed', listener)
@@ -167,6 +183,10 @@ const api = {
     clearSiteData: (origin, webContentsId) =>
       ipcRenderer.invoke('vast:privacy:clear-site-data', origin, webContentsId) as Promise<{ ok: boolean; error?: string }>,
     getSiteInformation: (webContentsId, url) => ipcRenderer.invoke('vast:privacy:site-information', webContentsId, url),
+    changeSitePermission: (change) => ipcRenderer.invoke('vast:permissions:change', change),
+    clearSitePermissions: () => ipcRenderer.invoke('vast:permissions:clear-all'),
+    endPrivateWorkspace: (workspaceId) => ipcRenderer.invoke('vast:privacy:end-private-workspace', workspaceId),
+    revokeFileAccess: (webContentsId, origin) => ipcRenderer.invoke('vast:permissions:revoke-file-access', webContentsId, origin),
     configureIdentity: (webContentsId, identity, url, identityId) => ipcRenderer.invoke('vast:privacy:configure-identity', webContentsId, identity, url, identityId)
   },
   avidae: {
@@ -226,6 +246,39 @@ const api = {
     retry: (id) => ipcRenderer.invoke('vast:downloads:retry', id) as Promise<{ ok: boolean; error?: string }>,
     clearCompleted: () => ipcRenderer.invoke('vast:downloads:clear-completed') as Promise<{ ok: boolean; error?: string }>
   },
+  passwords: {
+    state: () => ipcRenderer.invoke('vast:passwords:state'),
+    accept: (sessionId, choice) => ipcRenderer.invoke('vast:passwords:accept', sessionId, choice),
+    setPopupState: (webContentsId, open, highlighted) => ipcRenderer.invoke('vast:passwords:popup-state', webContentsId, open, highlighted),
+    offerPassword: (offerId) => ipcRenderer.invoke('vast:passwords:offer-password', offerId),
+    resolveOffer: (offerId, action, username) => ipcRenderer.invoke('vast:passwords:resolve-offer', offerId, action, username),
+    currentOffer: (webContentsId) => ipcRenderer.invoke('vast:passwords:current-offer', webContentsId),
+    resolveHttpAuth: (requestId, answer) => ipcRenderer.invoke('vast:passwords:resolve-http-auth', requestId, answer),
+    forgetHttpAuth: (requestId) => ipcRenderer.invoke('vast:passwords:forget-http-auth', requestId),
+    resolveClientCertificate: (requestId, fingerprint) => ipcRenderer.invoke('vast:passwords:resolve-client-certificate', requestId, fingerprint),
+    reveal: (id, fallbackConfirmed) => ipcRenderer.invoke('vast:passwords:reveal', id, fallbackConfirmed),
+    copy: (id, field, fallbackConfirmed) => ipcRenderer.invoke('vast:passwords:copy', id, field, fallbackConfirmed),
+    add: (input) => ipcRenderer.invoke('vast:passwords:add', input),
+    update: (id, change, fallbackConfirmed) => ipcRenderer.invoke('vast:passwords:update', id, change, fallbackConfirmed),
+    remove: (id) => ipcRenderer.invoke('vast:passwords:remove', id),
+    setNeverSaved: (origin, never) => ipcRenderer.invoke('vast:passwords:set-never', origin, never),
+    importCsv: () => ipcRenderer.invoke('vast:passwords:import'),
+    exportCsv: (fallbackConfirmed) => ipcRenderer.invoke('vast:passwords:export', fallbackConfirmed),
+    onSuggestions: (callback) => subscribe('vast:passwords:suggestions', callback),
+    onHideSuggestions: (callback) => subscribe('vast:passwords:hide-suggestions', callback),
+    onPopupKey: (callback) => subscribe('vast:passwords:popup-key', callback),
+    onOffer: (callback) => subscribe('vast:passwords:offer', callback),
+    onOfferClosed: (callback) => subscribe('vast:passwords:offer-closed', callback),
+    onPageState: (callback) => subscribe('vast:passwords:page-state', callback),
+    onHttpAuth: (callback) => subscribe('vast:passwords:http-auth', callback),
+    onClientCertificate: (callback) => subscribe('vast:passwords:client-certificate', callback),
+    onClientCertificateClosed: (callback) => subscribe('vast:passwords:client-certificate-closed', callback),
+    onChanged: (callback) => {
+      const listener = () => callback()
+      ipcRenderer.on('vast:passwords:changed', listener)
+      return () => ipcRenderer.removeListener('vast:passwords:changed', listener)
+    }
+  },
   ui: {
     onNotification: (callback) => {
       const listener = (_event: Electron.IpcRendererEvent, notification: Parameters<typeof callback>[0]) => callback(notification)
@@ -237,8 +290,15 @@ const api = {
       ipcRenderer.on('vast:ui:prompt', listener)
       return () => ipcRenderer.removeListener('vast:ui:prompt', listener)
     },
-    resolvePrompt: (id, actionId) =>
-      ipcRenderer.invoke('vast:ui:resolve-prompt', id, actionId) as Promise<{ ok: boolean; error?: string }>
+    onPromptCancelled: (callback) => {
+      const listener = (_event: Electron.IpcRendererEvent, promptId: string) => callback(promptId)
+      ipcRenderer.on('vast:ui:prompt-cancelled', listener)
+      return () => ipcRenderer.removeListener('vast:ui:prompt-cancelled', listener)
+    },
+    resolvePrompt: (id, actionId, value) =>
+      ipcRenderer.invoke('vast:ui:resolve-prompt', id, actionId, value) as Promise<{ ok: boolean; error?: string }>,
+    screenSharePreview: (promptId, sourceId) =>
+      ipcRenderer.invoke('vast:ui:screen-share-preview', promptId, sourceId) as Promise<{ ok: boolean; dataUrl?: string; error?: string }>
   },
   shell: {
     openExternal: (url) =>
@@ -249,6 +309,7 @@ const api = {
       ipcRenderer.invoke('vast:oauth:fallback', input) as Promise<{ ok: boolean; error?: string }>
   },
   browser: {
+    readClipboardText: () => ipcRenderer.invoke('vast:browser:read-clipboard-text'),
     writeClipboardText: (text) => ipcRenderer.invoke('vast:browser:write-clipboard-text', text),
     onOpenTabRequest: (callback) => tabOpenRequests.subscribe(callback),
     onExtensionCompatibilityTabCommand: (callback) => {
@@ -272,6 +333,11 @@ const api = {
       ipcRenderer.on('vast:browser:html-fullscreen-state', listener)
       return () => ipcRenderer.removeListener('vast:browser:html-fullscreen-state', listener)
     },
+    onExclusiveAccess: (callback) => {
+      const listener = (_event: Electron.IpcRendererEvent, notice: Parameters<typeof callback>[0]) => callback(notice)
+      ipcRenderer.on('vast:browser:exclusive-access', listener)
+      return () => ipcRenderer.removeListener('vast:browser:exclusive-access', listener)
+    },
     onMediaCaptureState: (callback) => {
       const listener = (_event: Electron.IpcRendererEvent, state: Parameters<typeof callback>[0]) => callback(state)
       ipcRenderer.on('vast:browser:media-capture-state', listener)
@@ -281,6 +347,20 @@ const api = {
       const listener = (_event: Electron.IpcRendererEvent, state: Parameters<typeof callback>[0]) => callback(state)
       ipcRenderer.on('vast:browser:guest-navigation-state', listener)
       return () => ipcRenderer.removeListener('vast:browser:guest-navigation-state', listener)
+    },
+    stopCapture: (webContentsId) =>
+      ipcRenderer.invoke('vast:browser:stop-capture', webContentsId) as Promise<{ ok: boolean; error?: string }>,
+    closeGuest: (webContentsId) =>
+      ipcRenderer.invoke('vast:browser:close-guest', webContentsId) as Promise<{ ok: boolean; closed: boolean; error?: string }>,
+    onUnloadDecision: (callback) => {
+      const listener = (_event: Electron.IpcRendererEvent, detail: Parameters<typeof callback>[0]) => callback(detail)
+      ipcRenderer.on('vast:browser:unload-decision', listener)
+      return () => ipcRenderer.removeListener('vast:browser:unload-decision', listener)
+    },
+    onUnloadProtection: (callback) => {
+      const listener = (_event: Electron.IpcRendererEvent, detail: Parameters<typeof callback>[0]) => callback(detail)
+      ipcRenderer.on('vast:browser:unload-protection', listener)
+      return () => ipcRenderer.removeListener('vast:browser:unload-protection', listener)
     },
     setKeepAwake: (webContentsId, keepAwake) =>
       ipcRenderer.invoke('vast:browser:set-keep-awake', webContentsId, keepAwake) as Promise<{ ok: boolean; error?: string }>,
@@ -312,7 +392,39 @@ const api = {
     downloadUrl: (webContentsId, url) =>
       ipcRenderer.invoke('vast:browser:download-url', webContentsId, url) as Promise<{ ok: boolean; error?: string }>,
     printWebContents: (webContentsId) =>
-      ipcRenderer.invoke('vast:browser:print-web-contents', webContentsId) as Promise<{ ok: boolean; error?: string }>
+      ipcRenderer.invoke('vast:browser:print-web-contents', webContentsId) as Promise<{ ok: boolean; error?: string }>,
+    savePage: (webContentsId) => ipcRenderer.invoke('vast:browser:save-page', webContentsId),
+    spellcheckInfo: () => ipcRenderer.invoke('vast:spellcheck:info'),
+    removeDictionaryWord: (word) => ipcRenderer.invoke('vast:spellcheck:remove-word', word),
+    restoreHistory: (webContentsId, history) => ipcRenderer.invoke('vast:browser:restore-history', webContentsId, history),
+    navigationEntries: (webContentsId, direction) => ipcRenderer.invoke('vast:browser:navigation-entries', webContentsId, direction),
+    goToEntry: (webContentsId, index) => ipcRenderer.invoke('vast:browser:go-to-entry', webContentsId, index),
+    httpsFallback: (failedUrl) => ipcRenderer.invoke('vast:browser:https-fallback', failedUrl),
+    allowHttp: (webContentsId, httpUrl) => ipcRenderer.invoke('vast:browser:allow-http', webContentsId, httpUrl),
+    addToDictionary: (webContentsId, word) => ipcRenderer.invoke('vast:browser:add-to-dictionary', webContentsId, word)
+  },
+  files: {
+    roots: () => ipcRenderer.invoke('vast:files:roots'),
+    onRootGranted: (callback) => {
+      const listener = (_event: Electron.IpcRendererEvent, detail: Parameters<typeof callback>[0]): void => callback(detail)
+      ipcRenderer.on('vast:files:root-granted', listener)
+      return () => ipcRenderer.removeListener('vast:files:root-granted', listener)
+    },
+    open: (inputs, persistent) => ipcRenderer.invoke('vast:files:open', inputs, persistent),
+    openDropped: (files, persistent) => {
+      const paths: string[] = []
+      for (const file of files.slice(0, 32)) {
+        try {
+          const path = webUtils.getPathForFile(file)
+          if (path) paths.push(path)
+        } catch {
+          // Not backed by a local file (for example, dragged from a page).
+        }
+      }
+      if (paths.length === 0) return Promise.resolve({ ok: false, targets: [], error: 'The dropped items are not local files.' })
+      return ipcRenderer.invoke('vast:files:open', paths, persistent)
+    },
+    openDialog: (mode, persistent) => ipcRenderer.invoke('vast:files:open-dialog', mode, persistent)
   },
   pdf: {
     onCapture: (callback) => {
@@ -333,6 +445,7 @@ const api = {
     info: (id) => ipcRenderer.invoke('vast:pdf:info', id),
     readRange: (id, begin, end) => ipcRenderer.invoke('vast:pdf:read-range', id, begin, end),
     save: (id, filename) => ipcRenderer.invoke('vast:pdf:save', id, filename),
+    saveEdited: (id, filename, bytes) => ipcRenderer.invoke('vast:pdf:save-edited', id, filename, bytes),
     openExternal: (id) => ipcRenderer.invoke('vast:pdf:open-external-fallback', id),
     print: (id) => ipcRenderer.invoke('vast:pdf:print', id)
   },

@@ -24,10 +24,10 @@ function resolveDailyProfile(appData) {
   return realpathSync(candidate)
 }
 
-function assertAlphaMetadata(metadata, version, sourceCommit) {
+function assertAlphaMetadata(metadata, version, sourceCommit, channel = 'alpha') {
   if (!LOCAL_ALPHA_VERSION.test(String(version))) throw new Error('The local alpha version must be X.Y.Z or X.Y.Z-alpha.N.')
   if (!/^[a-f0-9]{40}$/.test(sourceCommit)) throw new Error('The source commit must be a full Git SHA.')
-  if (metadata.version !== version || metadata.releaseChannel !== 'alpha' || metadata.distributionChannel !== 'direct') {
+  if (metadata.version !== version || metadata.releaseChannel !== channel || metadata.distributionChannel !== 'direct') {
     throw new Error('The package is not the requested local alpha version.')
   }
   if (metadata.privateBuild !== true) throw new Error('The alpha package must be private.')

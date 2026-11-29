@@ -21,10 +21,11 @@ import {
   INTERNAL_SITE_DATA_URL
 } from '../../../shared/constants'
 import type { ID, Tab } from '../../../shared/types'
-import { useBrowserStore, selectActiveTab, selectActiveWorkspace } from '../../store/browser-store'
+import { setTabCloseGuard, useBrowserStore, selectActiveTab, selectActiveWorkspace } from '../../store/browser-store'
 import { isInternalUrl } from '../../lib/url'
 import { useBrowserRuntime } from '../../app/browser-runtime'
 import { ErrorPage } from './ErrorPage'
+import { isPdfTabUnsaved, setPdfTabUnsaved } from '../../lib/pdf-unsaved'
 import { WebviewSurface } from './WebviewSurface'
 import { InternalPageRouter } from './InternalPageRouter'
 import { SplitPaneHeader } from './SplitViewSurface'
@@ -98,6 +99,58 @@ export const BrowserStage = forwardRef<BrowserStageHandle, BrowserStageProps>(fu
     return activeTab ? [activeTab.id] : []
   }, [activeTab?.id, primaryTab?.id, secondaryTab?.id, splitActive])
 
+  // Tabs another tab is screen-sharing. Chromium only paints a <webview> that
+  // is laid out, so these stay rendered behind the visible tab, inert and out
+  // of sight, until the share ends.
+  const [sharedWebContentsIds, setSharedWebContentsIds] = useState<ReadonlySet<number>>(() => new Set())
+  // The tab's capture indicator (camera, microphone, screen) follows main.
+  useEffect(
+    () => window.vast.browser.onMediaCaptureState((state) => {
+      let tabId: ID | undefined
+      for (const [id, webview] of webviews.current) {
+        try {
+          if (webview.getWebContentsId() === state.webContentsId) tabId = id
+        } catch {
+          // A guest can disappear while capture state is being reconciled.
+        }
+      }
+      if (!tabId) return
+      const kinds = state.capturing
+      const capturing = kinds ? kinds.camera || kinds.microphone || kinds.screen : state.active && !state.shared
+      useBrowserStore.getState().updateTab(tabId, {
+        capture: capturing
+          ? { webContentsId: state.webContentsId, camera: Boolean(kinds?.camera), microphone: Boolean(kinds?.microphone), screen: Boolean(kinds?.screen), unknown: !kinds }
+          : undefined
+      })
+    }),
+    []
+  )
+  useEffect(
+    () => window.vast.browser.onMediaCaptureState((state) => {
+      setSharedWebContentsIds((current) => {
+        const shared = state.active && Boolean(state.shared)
+        if (shared === current.has(state.webContentsId)) return current
+        const next = new Set(current)
+        if (shared) next.add(state.webContentsId)
+        else next.delete(state.webContentsId)
+        return next
+      })
+    }),
+    []
+  )
+  const sharedTabIds = useMemo(() => {
+    const ids = new Set<ID>()
+    if (sharedWebContentsIds.size === 0) return ids
+    for (const [tabId, webview] of webviews.current) {
+      try {
+        if (sharedWebContentsIds.has(webview.getWebContentsId())) ids.add(tabId)
+      } catch {
+        // A guest can disappear while capture state is being reconciled.
+      }
+    }
+    return ids
+  }, [sharedWebContentsIds, tabs])
+
   const { webTabs, setMediaActive, callProtectedTabIds } = useTabRetentionController({
     webviews,
     tabs,
@@ -137,6 +190,41 @@ export const BrowserStage = forwardRef<BrowserStageHandle, BrowserStageProps>(fu
 
   const callProtectedTabIdsRef = useRef(callProtectedTabIds)
   callProtectedTabIdsRef.current = callProtectedTabIds
+
+  // Closing a tab with a live page goes through its beforeunload in main.
+  useEffect(() => {
+    setTabCloseGuard((tabId) => {
+      // Filled-in PDF forms that were not saved (Vast's own viewer).
+      if (isPdfTabUnsaved(tabId)) {
+        return new Promise<boolean>((resolve) => {
+          useBrowserStore.getState().openPromptDialog({
+            title: 'Leave this PDF?',
+            description: 'Changes you made to its form fields will be lost. Save the PDF first to keep them.',
+            label: '',
+            hideInput: true,
+            allowEmpty: true,
+            confirmLabel: 'Leave',
+            danger: true,
+            onConfirm: () => {
+              setPdfTabUnsaved(tabId, false)
+              resolve(true)
+            },
+            onCancel: () => resolve(false)
+          })
+        })
+      }
+      const webview = webviews.current.get(tabId)
+      if (!webview) return undefined
+      let webContentsId: number
+      try {
+        webContentsId = webview.getWebContentsId()
+      } catch {
+        return undefined
+      }
+      return window.vast.browser.closeGuest(webContentsId).then((result) => result.closed !== false, () => true)
+    })
+    return () => setTabCloseGuard(undefined)
+  }, [])
 
   const register = useCallback((tabId: ID, webview?: Electron.WebviewTag) => {
     const previous = webviews.current.get(tabId)
@@ -338,15 +426,26 @@ export const BrowserStage = forwardRef<BrowserStageHandle, BrowserStageProps>(fu
         const isHtmlFullscreenTab = tab.id === htmlFullscreenTabId
         const visible = htmlFullscreenTabId ? isHtmlFullscreenTab : visibleIndex >= 0
         const wakingSleepingTab = visible && hibernateInactiveTabs && !webviews.current.has(tab.id) && tab.status !== 'error'
+        const paintedBehind = !visible && sharedTabIds.has(tab.id)
         return (
           <div
             key={tab.id}
             className={`browser-stage-pane relative min-h-0 overflow-hidden ${splitActive && !htmlFullscreenTabId && activeTab?.id === tab.id ? 'ring-1 ring-inset ring-vast-cyan/20' : ''}`}
-            style={{
+            style={paintedBehind ? {
+              display: 'grid',
+              position: 'absolute',
+              inset: 0,
+              zIndex: -1,
+              pointerEvents: 'none',
+              gridTemplateRows: 'minmax(0,1fr)'
+            } : {
               display: visible ? 'grid' : 'none',
               gridColumn: visible ? (htmlFullscreenTabId ? 1 : visibleIndex + 1) : undefined,
               gridTemplateRows: splitActive && !htmlFullscreenTabId ? '40px minmax(0,1fr)' : 'minmax(0,1fr)'
             }}
+            inert={paintedBehind || undefined}
+            aria-hidden={paintedBehind || undefined}
+            data-shared-in-background={paintedBehind ? 'true' : undefined}
             data-testid={visible && splitActive && !htmlFullscreenTabId ? 'split-pane' : undefined}
             data-tab-id={visible ? tab.id : undefined}
             data-active={visible && activeTab?.id === tab.id ? 'true' : 'false'}
@@ -378,6 +477,7 @@ export const BrowserStage = forwardRef<BrowserStageHandle, BrowserStageProps>(fu
                 setMediaActive={setMediaActive}
                 onFocused={focusPane}
                 puristSafeSpace={puristChromeVisible}
+                keepPainted={paintedBehind}
               />
               {visible && tab.error && (
                 <ErrorPage
@@ -387,6 +487,21 @@ export const BrowserStage = forwardRef<BrowserStageHandle, BrowserStageProps>(fu
                     const webview = webviews.current.get(tab.id)
                     if (webview) webview.reload()
                     else updateTab(tab.id, { lifecycle: 'sleeping' })
+                  }}
+                  onContinueHttp={(httpUrl) => {
+                    const webview = webviews.current.get(tab.id)
+                    if (!webview) return
+                    let webContentsId: number
+                    try {
+                      webContentsId = webview.getWebContentsId()
+                    } catch {
+                      return
+                    }
+                    void window.vast.browser.allowHttp(webContentsId, httpUrl).then((result) => {
+                      if (!result.ok) return
+                      updateTab(tab.id, { error: undefined, status: 'loading', progress: 0.12 })
+                      void webview.loadURL(httpUrl).catch(() => undefined)
+                    })
                   }}
                 />
               )}

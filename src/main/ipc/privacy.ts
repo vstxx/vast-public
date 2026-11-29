@@ -1,6 +1,11 @@
 import type { WorkspaceIdentitySettings } from '../../shared/types'
-import type { WebContents } from 'electron/main'
+import { session, type WebContents } from 'electron/main'
+import { ephemeralPartitionForWorkspaceId } from '../../shared/workspace-identity'
+import { endPrivateSession } from '../session-persistence'
 import { clearSiteData, configureWebContentsIdentity, getSiteInformation } from '../sessions'
+import { KIND_POLICIES } from '../permissions/permission-model'
+import { changeSitePermission, changeSitePermissionForContents, clearAllSitePermissions, revokeFileAccess } from '../permissions/site-permissions'
+import type { SitePermissionKind } from '../../shared/types'
 import { assertNonEmptyString, assertObject, assertPositiveInteger, fail, ok, type IpcHandle } from './registration'
 
 export function registerPrivacyIpc(handle: IpcHandle, resolveOwnedGuest: (sender: WebContents, id: number) => WebContents): void {
@@ -12,6 +17,72 @@ export function registerPrivacyIpc(handle: IpcHandle, resolveOwnedGuest: (sender
         resolveOwnedGuest(event.sender, webContentsId)
       }
       await clearSiteData(origin, webContentsId)
+      return ok()
+    } catch (error) {
+      return fail(error)
+    }
+  })
+
+  // Site permissions are main-owned: the renderer's copy of the settings is
+  // ignored on save, so every edit (Settings, Site information, Forget this
+  // site) comes through here and reaches open pages at once.
+  handle('vast:permissions:change', async (event, input: unknown) => {
+    try {
+      assertObject(input, 'permission change')
+      const change = input as { webContentsId?: unknown; origin?: unknown; workspaceId?: unknown; kind?: unknown; embeddingOrigin?: unknown; setting?: unknown }
+      assertNonEmptyString(change.origin, 'site origin', 2048)
+      if (!/^https?:\/\//.test(change.origin as string)) throw new Error('Invalid site origin.')
+      if (change.kind !== undefined && (typeof change.kind !== 'string' || !Object.prototype.hasOwnProperty.call(KIND_POLICIES, change.kind))) throw new Error('Invalid permission.')
+      if (change.setting !== undefined && change.setting !== 'allow' && change.setting !== 'block') throw new Error('Invalid permission setting.')
+      if (change.setting !== undefined && change.kind === undefined) throw new Error('A permission is required.')
+      if (change.embeddingOrigin !== undefined && (typeof change.embeddingOrigin !== 'string' || !/^https?:\/\//.test(change.embeddingOrigin))) throw new Error('Invalid embedding site.')
+      if (change.workspaceId !== undefined) assertNonEmptyString(change.workspaceId, 'workspace', 256)
+      const request = {
+        origin: change.origin as string,
+        kind: change.kind as SitePermissionKind | undefined,
+        embeddingOrigin: change.embeddingOrigin as string | undefined,
+        setting: change.setting as 'allow' | 'block' | undefined
+      }
+      if (change.webContentsId !== undefined) {
+        assertPositiveInteger(change.webContentsId, 'web contents identifier')
+        await changeSitePermissionForContents(resolveOwnedGuest(event.sender, change.webContentsId as number), request)
+      } else {
+        await changeSitePermission({ ...request, workspaceId: change.workspaceId as string | undefined })
+      }
+      return ok()
+    } catch (error) {
+      return fail(error)
+    }
+  })
+
+  // A private workspace was deleted: end its in-memory session's state.
+  handle('vast:privacy:end-private-workspace', async (_event, workspaceId: unknown) => {
+    try {
+      assertNonEmptyString(workspaceId, 'workspace', 256)
+      const target = session.fromPartition(ephemeralPartitionForWorkspaceId(workspaceId as string))
+      if (target.isPersistent()) throw new Error('Not a private workspace.')
+      await endPrivateSession(target)
+      return ok()
+    } catch (error) {
+      return fail(error)
+    }
+  })
+
+  handle('vast:permissions:clear-all', async () => {
+    try {
+      await clearAllSitePermissions()
+      return ok()
+    } catch (error) {
+      return fail(error)
+    }
+  })
+
+  handle('vast:permissions:revoke-file-access', async (event, webContentsId: number, origin: string) => {
+    try {
+      assertPositiveInteger(webContentsId, 'web contents identifier')
+      const contents = resolveOwnedGuest(event.sender, webContentsId)
+      assertNonEmptyString(origin, 'site origin', 2048)
+      revokeFileAccess(contents.session, new URL(origin).origin)
       return ok()
     } catch (error) {
       return fail(error)

@@ -437,7 +437,7 @@ async function startGateRun(request, dependencies = {}) {
   if (request.buildVast) {
     ;(dependencies.runChecked || runChecked)(process.execPath, [path.join(request.root, 'scripts', 'build-app.cjs')], {
       cwd: request.root,
-      env: { ...env, VAST_RELEASE_CHANNEL: 'dev', VAST_DISTRIBUTION_CHANNEL: 'direct', VAST_PRIVATE_BUILD: '1', VAST_UPDATE_ENABLED: '0', VAST_OBFUSCATE: '0' }
+      env: { ...env, VAST_RELEASE_CHANNEL: 'dev', VAST_DISTRIBUTION_CHANNEL: 'direct', VAST_PRIVATE_BUILD: '1', VAST_UPDATE_ENABLED: '0' }
     })
   }
   if (!fs.existsSync(path.join(request.root, 'out', 'main', 'main.js'))) {

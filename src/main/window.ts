@@ -17,6 +17,7 @@ import { recordDiagnosticsEvent } from './diagnostics-events'
 import { persistWindowState, restoredWindowState } from './windows/window-state'
 import { markPerformance, performanceProbeEnabled } from './performance-probe'
 import type { ExtensionManager } from './extensions/extension-manager'
+import { keepTestWindowInBackground, offscreenWindowOrigin, testWindowsInBackground } from './test-window-mode'
 
 const APP_ICON_PATH = isDev
   ? join(__dirname, process.platform === 'win32' ? '../../assets/logos/vasticon-windows.png' : '../../assets/logos/vasticon.png')
@@ -63,11 +64,14 @@ export function createMainWindow(
     y: savedWindowState?.y ?? Math.round(workArea.y + (workArea.height - targetHeight) / 2)
   }
 
+  const background = testWindowsInBackground()
   const mainWindow = new BrowserWindow({
     ...targetBounds,
     minWidth: 980,
     minHeight: 680,
     show: options?.showInitially ?? true,
+    // Test-only background mode: off-screen, hidden until shown inactive.
+    ...(background ? { ...offscreenWindowOrigin(targetBounds.width), show: false, skipTaskbar: true } : {}),
     backgroundColor: '#040404',
     title: 'Vast',
     icon: APP_ICON_PATH,
@@ -96,9 +100,10 @@ export function createMainWindow(
         `--vast-guest-preload=${GUEST_PRELOAD_URL}`,
         ...(performanceProbeEnabled() ? ['--vast-performance-probe=1'] : [])
       ],
-      backgroundThrottling: process.env.VAST_DISABLE_BACKGROUND_THROTTLING === '1' ? false : true
+      backgroundThrottling: background || process.env.VAST_DISABLE_BACKGROUND_THROTTLING === '1' ? false : true
     }
   })
+  if (background) keepTestWindowInBackground(mainWindow)
 
   persistWindowState(mainWindow, windowKind)
 

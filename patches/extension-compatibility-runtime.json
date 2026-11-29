@@ -5,8 +5,8 @@
     "electronBaseCommit": "f3d1a2f654d6e7ccdbc5ccdd022b147fa05f064e",
     "chromiumVersion": "156.0.8078.100",
     "chromiumBaseCommit": "46876a0c2df3492ed67a8846950ba6d37170b58c",
-    "patchsetRevision": "electron-45.3.4-vast-r1",
-    "patchsetSha256": "7d324faef4d2dae69ff0c9a05e8d88f4588d075adbc64f595e72fbcf86497987",
+    "patchsetRevision": "electron-45.3.4-vast-r2",
+    "patchsetSha256": "f5662d8e8824f1f066c52af84e60a455bfb03d9a59d7f3397456e9d16f160a09",
     "patches": [
       {
         "root": "electron",
@@ -37,14 +37,24 @@
         "root": "chromium",
         "path": "experiments/electron-45-patches/0010-chromium-css-var-fallback-leading-space.patch",
         "sha256": "b5bb98b01c5d630f6d28cb44771d4a3b31d60e5e31ee0d494b99ac196eff2f8e"
+      },
+      {
+        "root": "electron",
+        "path": "experiments/electron-45-patches/0011-electron-webview-keyboard-lock-and-fullscreen-display.patch",
+        "sha256": "32b171c4b175812bcd974ab32de366d528989eb26f2f8e2750f8bcc8fcd57e5e"
+      },
+      {
+        "root": "chromium",
+        "path": "experiments/electron-45-patches/0012-chromium-child-frame-keyboard-lock.patch",
+        "sha256": "7dfb87202ce374bbd2914ca91500214f86a038b40f06a45e850a680c09bb2491"
       }
     ],
     "binary": {
       "platform": "win32",
       "arch": "x64",
       "fileName": "electron.exe",
-      "size": 250072576,
-      "sha256": "976eb139a42d130f19dcaeadc4cf8fe7ebe0e06c33ae118ce14d916d3c3cba64"
+      "size": 250075136,
+      "sha256": "c1b1a7c05dd4c4bfbd9b1ecf2109e4169624d42170ce1290737d4c69eda6be84"
     }
   },
   "ece": {

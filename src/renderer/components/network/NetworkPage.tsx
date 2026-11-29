@@ -30,7 +30,7 @@ import { InternalFilterButton, InternalLoadingSkeleton } from '../internal/Inter
 import { useVastConfirm } from '../ui/useVastConfirm'
 
 const categories: Array<NetworkDeviceCategory | 'all'> = ['all', 'cast', 'audio', 'tv', 'router', 'printer', 'nas', 'smart-home', 'computer', 'unknown']
-const sources: Array<NetworkDeviceSource | 'all'> = ['all', 'mdns', 'ssdp', 'probe', 'arp', 'mock']
+const sources: Array<NetworkDeviceSource | 'all'> = ['all', 'mdns', 'ssdp', 'probe', 'arp']
 
 function categoryLabel(category: NetworkDeviceCategory): string {
   return {
@@ -231,10 +231,7 @@ export function NetworkPage(): JSX.Element {
             <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center">
               <div>
                 <h1 className="text-4xl font-semibold tracking-tight">Network Devices</h1>
-                <p className="mt-3 max-w-2xl text-sm leading-6 text-vast-soft">
-                  Vast scans only your local network and does not send device data anywhere. Scans run only when you trigger them.
-                </p>
-                <div className="mt-3 text-xs text-vast-soft">Last scan: {lastScanAt ? formatRelativeTime(lastScanAt) : 'Never'} · Sources: ARP table, mDNS and SSDP; active port probes are separately disabled by default.</div>
+                <div className="mt-3 text-xs text-vast-soft">Last scan: {lastScanAt ? formatRelativeTime(lastScanAt) : 'Never'}</div>
               </div>
               <div className="grid w-full grid-cols-2 gap-2 sm:w-auto lg:w-52 lg:grid-cols-1" data-testid="network-primary-actions">
                 <button type="button" onClick={() => void refresh()} className="vast-button vast-button--secondary vast-button--sm justify-center" disabled={loading || scanning}>
@@ -275,7 +272,7 @@ export function NetworkPage(): JSX.Element {
                 />
               </div>
               <div className="grid gap-2 border-t border-white/6 pt-3 lg:grid-cols-[5.5rem_minmax(0,1fr)] lg:items-center">
-                <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-vast-soft">Category</div>
+                <div className="text-xs font-semibold text-vast-soft">Category</div>
                 <div className="flex flex-wrap gap-1">
                   {categories.map((item) => (
                     <InternalFilterButton key={item} active={category === item} onClick={() => setCategory(item)}>
@@ -285,7 +282,7 @@ export function NetworkPage(): JSX.Element {
                 </div>
               </div>
               <div className="grid gap-2 lg:grid-cols-[5.5rem_minmax(0,1fr)] lg:items-center">
-                <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-vast-soft">Source</div>
+                <div className="text-xs font-semibold text-vast-soft">Source</div>
                 <div className="flex flex-wrap gap-1">
                   {sources.map((item) => (
                     <InternalFilterButton key={item} active={source === item} onClick={() => setSource(item)}>
@@ -346,12 +343,9 @@ export function NetworkPage(): JSX.Element {
               ))
             )}
             {!loading && filtered.length === 0 && (
-              <div className="vast-glass-panel col-span-full rounded-panel p-10 text-center">
-                <Wifi className="mx-auto h-8 w-8 text-vast-cyan" />
-                <div className="mt-4 text-lg font-semibold">No devices yet</div>
-                <div className="mx-auto mt-2 max-w-md text-sm leading-6 text-vast-soft">
-                  Run a manual scan to discover mDNS, SSDP/UPnP, ARP neighbors, and optional web panels on your local subnet.
-                </div>
+              <div className="col-span-full p-10 text-center">
+                <Wifi className="mx-auto h-6 w-6 text-vast-soft" aria-hidden="true" />
+                <div className="mt-3 text-lg font-semibold tracking-tight">No devices yet</div>
               </div>
             )}
           </section>
@@ -364,7 +358,7 @@ export function NetworkPage(): JSX.Element {
             <div className="space-y-5" data-testid="network-device-detail">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.18em] text-vast-cyan">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-vast-cyan">
                     <CategoryIcon category={selected.category} />
                     {categoryLabel(selected.category)}
                   </div>
@@ -441,8 +435,7 @@ export function NetworkPage(): JSX.Element {
             </div>
           ) : (
             <div className="py-10 text-center text-sm text-vast-soft">
-              <Wifi className="mx-auto mb-3 h-7 w-7 text-vast-cyan" />
-              Select a device to inspect metadata, services, and local notes.
+              Select a device.
             </div>
           )}
           </aside>
@@ -497,14 +490,12 @@ export function NetworkPage(): JSX.Element {
   )
 }
 
-function SummaryCard({ icon: Icon, label, value }: { icon: typeof Wifi; label: string; value: number }): JSX.Element {
+// `icon` is accepted for the call sites and not drawn: a number and its label are enough.
+function SummaryCard({ label, value }: { icon?: typeof Wifi; label: string; value: number }): JSX.Element {
   return (
-    <div className="vast-glass-panel min-h-[104px] rounded-card p-4">
-      <div className="flex items-center justify-between">
-        <span className="text-sm font-semibold text-vast-soft">{label}</span>
-        <Icon className="h-4 w-4 text-vast-cyan" />
-      </div>
-      <div className="mt-3 text-3xl font-semibold">{value}</div>
+    <div className="vast-glass-panel rounded-card p-4">
+      <div className="text-sm font-semibold text-vast-soft">{label}</div>
+      <div className="mt-2 text-3xl font-semibold tracking-tight">{value}</div>
     </div>
   )
 }

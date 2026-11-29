@@ -122,7 +122,7 @@ function ProfileMenu({ name, onClose, actions }: { name: string; onClose: (refoc
       ref={menuRef}
       role="menu"
       aria-label={`${name} actions`}
-      className="visual-profile-menu vast-float rounded-card border border-white/10 p-1 text-sm text-white shadow-glass"
+      className="visual-profile-menu vast-float vast-menu-surface border border-white/10 text-sm text-white shadow-glass"
       style={position ?? { visibility: 'hidden' }}
       onKeyDown={onKeyDown}
     >

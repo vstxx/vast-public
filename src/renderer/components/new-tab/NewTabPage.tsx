@@ -11,20 +11,33 @@ import { useBrowserStore, selectActiveWorkspace } from '../../store/browser-stor
 import { Favicon } from '../ui/Favicon'
 import { VastSelect } from '../ui/VastSelect'
 
-function ClockWidget({ compact = false }: { compact?: boolean }): JSX.Element {
+function ClockWidget({ compact = false, inline = false }: { compact?: boolean; inline?: boolean }): JSX.Element {
   const [now, setNow] = useState(() => new Date())
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 30_000)
     return () => window.clearInterval(timer)
   }, [])
 
+  const time = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  const date = now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })
+
+  if (inline) {
+    return (
+      <div className="flex items-baseline justify-center gap-2.5 text-[15px] font-medium text-vast-soft" data-testid="new-tab-clock">
+        <span className="tabular-nums text-white/90">{time}</span>
+        <span aria-hidden="true" className="text-white/25">·</span>
+        <span>{date}</span>
+      </div>
+    )
+  }
+
   return (
     <div className={compact ? 'text-center' : ''}>
       <div className={compact ? 'text-lg font-semibold tracking-normal text-white/90' : 'text-3xl font-semibold tracking-normal text-white'}>
-        {now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+        {time}
       </div>
       <div className={compact ? 'mt-0.5 text-[11px] text-vast-soft' : 'mt-1 text-xs text-vast-soft'}>
-        {now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })}
+        {date}
       </div>
     </div>
   )
@@ -32,12 +45,12 @@ function ClockWidget({ compact = false }: { compact?: boolean }): JSX.Element {
 
 function VastLogo(): JSX.Element {
   return (
-    <div className="vast-logo-lockup relative mb-2 grid h-28 w-full place-items-center sm:h-32">
+    <div className="vast-logo-lockup relative grid h-12 w-full place-items-center sm:h-14">
       <div className="vast-logo-aura" />
       <img
         src={vastLogo}
         alt="Vast"
-        className="vast-logo-image absolute h-36 w-auto max-w-none select-none object-contain sm:h-40"
+        className="vast-logo-image relative h-12 w-auto max-w-[80vw] select-none object-contain sm:h-14"
         draggable={false}
       />
     </div>
@@ -145,13 +158,13 @@ export function NewTabPage({ tab }: { tab: Tab }): JSX.Element {
     return (
       <div {...pageBackgroundProps} className="new-tab-page new-tab-flat-search grid min-h-full place-items-center overflow-auto px-8 py-10 text-white">
         <div className="w-full max-w-4xl">
-          <div className="mb-7 grid place-items-center text-center" data-testid="new-tab-identity">
+          <div className="mb-16 grid place-items-center text-center" data-testid="new-tab-identity">
             <VastLogo />
-            <div className="mt-2">
-              <ClockWidget compact />
-            </div>
           </div>
           <SearchForm query={query} setQuery={setQuery} onSubmit={(value) => runtime.navigateActive(resolveNewTabSearchInput(value, defaultSearchEngine))} />
+          <div className="mt-6">
+            <ClockWidget inline />
+          </div>
           {newTabSettings.showQuickLinks && quickLinks.length > 0 && (
             <div className="mt-8">
               <QuickLinkGrid
@@ -693,7 +706,7 @@ function QuickLinkModal({
           </button>
         </div>
         <div className="grid gap-3">
-          <label className="grid gap-1 text-xs font-semibold uppercase tracking-[0.12em] text-vast-soft">
+          <label className="grid gap-1 text-xs font-semibold text-vast-soft">
             Title
             <input
               autoFocus
@@ -702,7 +715,7 @@ function QuickLinkModal({
               className="h-11 rounded-control border border-white/10 bg-black/25 px-3 text-sm font-medium normal-case tracking-normal text-white outline-hidden focus:border-vast-cyan/40"
             />
           </label>
-          <label className="grid gap-1 text-xs font-semibold uppercase tracking-[0.12em] text-vast-soft">
+          <label className="grid gap-1 text-xs font-semibold text-vast-soft">
             URL
             <input
               value={draft.url}

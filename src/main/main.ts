@@ -1,15 +1,21 @@
 import { initializeDownloads, configureDownloadsForSession } from './downloads'
+import { applySpellcheckSettings } from './spellcheck'
+import { hostResolverConfiguration } from '../shared/secure-dns'
+import { localOpenTargetForPath } from './ipc/local-files'
+import { LOCAL_FILE_SCHEME_PRIVILEGES } from './local-files'
 import { BrowserWindow, app, dialog, ipcMain, nativeTheme, protocol, session, webContents } from 'electron/main'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { createMainWindow } from './window'
 import { applySpoofingToAllWebContents, checkpointBrowserSessionData, clearSiteData, dispatchExtensionCompatibilityTabOpen, holdTabRequestsUntil, prepareBrowserSessionSecurity, setupTrackerBlocking, setupUserAgent } from './sessions'
-import { loadData } from './storage'
+import { closeProfileStorage, loadData } from './storage'
 import { DEFAULT_DATA, DEFAULT_SETTINGS } from '../shared/constants'
 import { matchesExtensionMatchPattern } from '../shared/extension-match-pattern'
 import { isOpeningAnimationEnabled } from '../shared/opening-startup'
 import { OPENING_PRESENTATION } from '../shared/opening-sequence'
 import { createOpeningSplashWindow, type OpeningSplashController } from './opening-splash'
+import { testWindowsInBackground } from './test-window-mode'
+import { createPasswordManager } from './passwords/password-manager'
 import type { BrowserSettings, DetachedTabPayload } from '../shared/types'
 import { assertPublicDistributionGuards, getBuildMetadata } from './build-info'
 import { setAppUserModelId, watchWindowShortcuts } from './electron-runtime'
@@ -25,7 +31,7 @@ import { createVastRelayService } from './relay/runtime'
 import type { ExtensionManager } from './extensions/extension-manager'
 import { VAST_EXTENSION_SCHEME } from './extensions/extension-resource-protocol'
 import { setupExtensionNetworkBridge } from './extensions/extension-network-bridge'
-import { disposePdfResources, pdfViewerUrlForResource, registerLocalPdfResource } from './pdf-resources'
+import { disposePdfResources } from './pdf-resources'
 import { StartupHealthTracker, type StartupRecoveryInfo } from './startup-health'
 import { cleanupStaleSnapshots } from './import/sqlite-snapshot'
 import { configureChromeWebStoreNavigation } from '../shared/top-level-navigation-policy'
@@ -38,7 +44,10 @@ declare const __VAST_INCLUDE_INTERNAL_TEST_HARNESS__: boolean
 app.setName('Vast')
 configureVastUserDataPath()
 configureVastCrashDumpPath()
-protocol.registerSchemesAsPrivileged([{ scheme: VAST_EXTENSION_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: false, allowServiceWorkers: false } }])
+protocol.registerSchemesAsPrivileged([
+  { scheme: VAST_EXTENSION_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: false, allowServiceWorkers: false } },
+  { ...LOCAL_FILE_SCHEME_PRIVILEGES, privileges: { ...LOCAL_FILE_SCHEME_PRIVILEGES.privileges } }
+])
 markPerformance('main-module-ready')
 registerPerformanceProbeIpc()
 
@@ -91,7 +100,19 @@ if (!hasSingleInstanceLock) {
   })
 }
 
+/** Secure DNS through Chromium's built-in resolver (Chrome's "Use secure DNS"). */
+function applySecureDns(settings: typeof currentSettings): void {
+  try {
+    app.configureHostResolver(hostResolverConfiguration(settings.security.secureDns, settings.security.secureDnsCustomTemplate))
+  } catch (error) {
+    console.warn('[secure-dns] Could not configure the host resolver:', error instanceof Error ? error.message : String(error))
+  }
+}
+
 const buildMetadata = getBuildMetadata()
+// Test windows that run off-screen must keep rendering: Windows would report
+// them as occluded and Chromium would stop drawing.
+if (testWindowsInBackground()) app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion')
 if (buildMetadata.performanceGpu && !buildMetadata.safeGpu) {
   app.commandLine.appendSwitch('ignore-gpu-blocklist')
   app.commandLine.appendSwitch('enable-gpu-rasterization')
@@ -209,6 +230,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   }
   markPerformance('startup-settings-ready')
 
+  applySecureDns(currentSettings)
   setupTrackerBlocking(() => currentSettings)
   setupUserAgent(() => runtimeSettings(currentSettings))
   prepareBrowserSessionSecurity(() => currentSettings)
@@ -339,20 +361,30 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     .finally(() => markPerformance('startup-extensions-initialized'))
   holdTabRequestsUntil(extensionsRestored)
 
+  let persistedWorkspaces = startupData.workspaces
   const onDataSaved = (data: Awaited<ReturnType<typeof loadData>>): void => {
     const previousSettings = currentSettings
     currentSettings = data.settings
-    nativeTheme.themeSource = nativeThemeSource(data.settings)
-    if (JSON.stringify(runtimeSettings(previousSettings).spoofing) !== JSON.stringify(runtimeSettings(data.settings).spoofing)) {
+    if (previousSettings !== data.settings) nativeTheme.themeSource = nativeThemeSource(data.settings)
+    if (previousSettings !== data.settings && JSON.stringify(runtimeSettings(previousSettings).spoofing) !== JSON.stringify(runtimeSettings(data.settings).spoofing)) {
       applySpoofingToAllWebContents(runtimeSettings(data.settings), true)
     }
     if (websiteDarkModeEnabled(previousSettings) !== websiteDarkModeEnabled(data.settings)) {
       windowRegistry.broadcast('vast:website-dark-mode-changed', websiteDarkModeEnabled(data.settings))
     }
     if (previousSettings.theme !== data.settings.theme) syncTitleBarOverlay()
-    void extensionManager?.syncWorkspaces(data.workspaces).catch((error) => {
-      console.warn('[extensions] Could not synchronize workspace sessions:', error)
-    })
+    if (previousSettings.security.secureDns !== data.settings.security.secureDns || previousSettings.security.secureDnsCustomTemplate !== data.settings.security.secureDnsCustomTemplate) {
+      applySecureDns(data.settings)
+    }
+    if (previousSettings.advanced.spellcheck !== data.settings.advanced.spellcheck || previousSettings.advanced.spellcheckLanguages.join(',') !== data.settings.advanced.spellcheckLanguages.join(',')) {
+      applySpellcheckSettings(data.settings)
+    }
+    if (persistedWorkspaces !== data.workspaces) {
+      persistedWorkspaces = data.workspaces
+      void extensionManager?.syncWorkspaces(data.workspaces).catch((error) => {
+        console.warn('[extensions] Could not synchronize workspace sessions:', error)
+      })
+    }
   }
   const openDetachedTabWindow = (detachedTab: DetachedTabPayload): void => {
     createMainWindow(onDataSaved, () => currentSettings, {
@@ -365,7 +397,12 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   }
 
   relayService = createVastRelayService(() => currentSettings)
+  const passwordManager = createPasswordManager({
+    settings: () => currentSettings,
+    extensionController: async (targetSession) => extensionManager?.passwordManagerController(targetSession)
+  })
   setupIpc({
+    passwordManager,
     onDataSaved,
     onDetachTab: openDetachedTabWindow,
     relayService,
@@ -388,9 +425,9 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
         onDetachTab: openDetachedTabWindow
       })
     ),
-    async (webContentsId, path) => pdfViewerUrlForResource(await registerLocalPdfResource(webContentsId, path))
+    async (webContentsId, path) => (await localOpenTargetForPath(webContentsId, path)).url
   )
-  const openingEnabled = isOpeningAnimationEnabled(currentSettings)
+  const openingEnabled = isOpeningAnimationEnabled(currentSettings) && !testWindowsInBackground()
   // Parallel startup: the splash window appears immediately while the real primary
   // browser window is constructed hidden at its final bounds and initializes in the
   // background. The browser is revealed only when BOTH the opening animation has
@@ -546,4 +583,18 @@ app.on('before-quit', (event) => {
   })()
 })
 
-app.on('will-quit', flushPerformanceReport)
+let profileShutdown: Promise<void> | undefined
+let profileShutdownComplete = false
+app.on('will-quit', (event) => {
+  if (profileShutdownComplete) {
+    flushPerformanceReport()
+    return
+  }
+  event.preventDefault()
+  profileShutdown ??= closeProfileStorage().catch((error) => {
+    console.warn('[storage] Failed to finish profile shutdown:', error)
+  }).finally(() => {
+    profileShutdownComplete = true
+    app.quit()
+  })
+})

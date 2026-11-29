@@ -1,5 +1,6 @@
 import type { BrowserWindow } from 'electron/main'
 import { app, dialog } from 'electron/main'
+import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { assertPositiveInteger, fail, ok, type IpcHandle, type SenderWindowFor } from './registration'
 import { pdfCapturesForGuest, pdfResourceInfo, pdfResourcePath, pdfViewerUrlForResource, readPdfResourceRange, registerLocalPdfResource, sanitizePdfFilename, savePdfResource } from '../pdf-resources'
@@ -95,6 +96,33 @@ export function registerPdfIpc(
       })
       if (selection.canceled || !selection.filePath) return { ok: true, canceled: true }
       await savePdfResource(owner, id, selection.filePath)
+      return { ok: true, canceled: false }
+    } catch (error) {
+      notify(senderWindowFor(event), {
+        tone: 'error', title: 'PDF save failed', message: 'Vast could not save this PDF.',
+        detail: error instanceof Error ? error.message : String(error)
+      })
+      return fail(error)
+    }
+  })
+
+  // A PDF whose form fields were filled in: PDF.js serialized it in the
+  // viewer; main checks it is a PDF of bounded size and writes it where the
+  // person chose. The original resource is not modified.
+  handle('vast:pdf:save-edited', async (event, id: string, filename: unknown, bytes: unknown) => {
+    try {
+      assertResourceId(id)
+      if (!(bytes instanceof Uint8Array) || bytes.byteLength < 5 || bytes.byteLength > 1024 * 1024 * 1024) throw new Error('Invalid PDF data.')
+      if (Buffer.from(bytes.subarray(0, 5)).toString('latin1') !== '%PDF-') throw new Error('Invalid PDF data.')
+      const owner = senderWindowFor(event)
+      const suggested = sanitizePdfFilename(typeof filename === 'string' ? filename : pdfResourceInfo(event.sender.id, id).filename)
+      const selection = await dialog.showSaveDialog(owner, {
+        title: 'Save PDF',
+        defaultPath: join(app.getPath('downloads'), suggested),
+        filters: [{ name: 'PDF document', extensions: ['pdf'] }]
+      })
+      if (selection.canceled || !selection.filePath) return { ok: true, canceled: true }
+      await writeFile(selection.filePath, bytes)
       return { ok: true, canceled: false }
     } catch (error) {
       notify(senderWindowFor(event), {

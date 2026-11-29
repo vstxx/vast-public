@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Activity, Database, FileText, Globe2, History, LayoutGrid, NotebookPen, Sparkles, Wifi } from 'lucide-react'
+import { KeyRound, Activity, Database, FileText, Globe2, History, LayoutGrid, NotebookPen, Sparkles, Wifi } from 'lucide-react'
 import type { ComponentType } from 'react'
 import {
   INTERNAL_AUTOMATION_URL,
@@ -10,7 +10,8 @@ import {
   INTERNAL_NETWORK_URL,
   INTERNAL_PDF_VIEWER_URL,
   INTERNAL_SESSION_TIMELINE_URL,
-  INTERNAL_SITE_DATA_URL
+  INTERNAL_SITE_DATA_URL,
+  INTERNAL_PASSWORDS_URL
 } from '../../../shared/constants'
 import { hostnameFor, isInternalUrl, matchesInternalUrl } from '../../lib/url'
 import { VideoAudioMark } from '../avidae/VideoAudioBrand'
@@ -68,6 +69,10 @@ export function getInternalTabMeta(url?: string): InternalTabMeta | null {
 
   if (matchesInternalUrl(url, INTERNAL_PDF_VIEWER_URL)) {
     return internalMeta(FileText, 'bg-[#ffb684]/13 text-[#ffd8b0] ring-1 ring-white/8', 'bg-[linear-gradient(135deg,rgba(255,182,132,0.046),rgba(255,255,255,0.022))]')
+  }
+
+  if (url.startsWith(INTERNAL_PASSWORDS_URL)) {
+    return internalMeta(KeyRound, 'bg-[#f5c86b]/13 text-[#ffe2a8] ring-1 ring-white/8', 'bg-[linear-gradient(135deg,rgba(245,200,107,0.045),rgba(255,255,255,0.022))]')
   }
 
   if (url === INTERNAL_SITE_DATA_URL) {

@@ -35,7 +35,6 @@ requireGate(lock.packages?.['node_modules/electron']?.version === approvedRuntim
 requireGate(process.env.VAST_DISTRIBUTION_CHANNEL === 'microsoft-store', 'VAST_DISTRIBUTION_CHANNEL must be microsoft-store')
 requireGate(String(process.env.VAST_UPDATE_ENABLED ?? '') === '0', 'VAST_UPDATE_ENABLED must be 0 for Store')
 requireGate(String(process.env.VAST_PRIVATE_BUILD ?? '') === '0', 'VAST_PRIVATE_BUILD must be 0 for production Store packaging')
-requireGate(String(process.env.VAST_OBFUSCATE ?? '') === '1', 'VAST_OBFUSCATE must be 1 for production Store packaging')
 requireGate(['beta', 'stable'].includes(String(process.env.VAST_RELEASE_CHANNEL ?? '')), 'VAST_RELEASE_CHANNEL must be beta or stable')
 requireGate(String(process.env.VAST_RELAY_ENVIRONMENT ?? '') === 'production', 'VAST_RELAY_ENVIRONMENT must be production')
 requireGate(String(process.env.VAST_RELAY_ENABLED ?? '') === '1', 'VAST_RELAY_ENABLED must be 1')

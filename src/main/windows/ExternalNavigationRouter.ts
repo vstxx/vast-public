@@ -3,6 +3,7 @@ import { extname, isAbsolute, resolve } from 'node:path'
 import type { BrowserTabOpenRequest } from '../../shared/types'
 import type { WindowRegistry } from './WindowRegistry'
 import { parseExtensionInstallDeepLink } from '../../shared/extension-marketplace.ts'
+import { LOCAL_VIEWABLE_EXTENSIONS } from '../../shared/local-files.ts'
 
 const MAX_EXTERNAL_URL_LENGTH = 128 * 1024
 const MAX_QUEUED_URLS = 100
@@ -11,7 +12,7 @@ const SAFE_EXTERNAL_NEW_TAB_URL = 'vast://newtab'
 
 type ExternalTarget =
   | { kind: 'url'; value: string }
-  | { kind: 'local-pdf'; value: string }
+  | { kind: 'local-file'; value: string }
 
 function unquoteArgument(input: string): string {
   const trimmed = input.trim()
@@ -73,23 +74,36 @@ export function localPdfArgument(input: string): string | undefined {
   return isAbsolute(candidate) ? candidate : resolve(candidate)
 }
 
+/**
+ * A file the OS asks Vast to open (Open with, a double-click, a second
+ * launch). Only viewable types: other arguments are switches or the app path.
+ */
+export function localFileArgument(input: string): string | undefined {
+  const candidate = unquoteArgument(input)
+  if (!candidate || candidate.length > 32_768 || candidate.includes('\0') || candidate.startsWith('-') || /^[a-z][a-z\d+.-]*:\/\//i.test(candidate)) return undefined
+  // Files on other computers are not opened (credentials could be sent).
+  if (/^(?:\\\\|\/\/)/.test(candidate)) return undefined
+  if (!LOCAL_VIEWABLE_EXTENSIONS.has(extname(candidate).toLowerCase())) return undefined
+  return isAbsolute(candidate) ? candidate : resolve(candidate)
+}
+
 export class ExternalNavigationRouter {
   private readonly queue: ExternalTarget[] = []
   private readonly recentlyAccepted = new Map<string, number>()
   private readonly registry: WindowRegistry
   private readonly createWindow: () => BrowserWindow
-  private readonly localPdfUrl: (webContentsId: number, path: string) => Promise<string>
+  private readonly localFileUrl: (webContentsId: number, path: string) => Promise<string>
 
   constructor(
     registry: WindowRegistry,
     createWindow: () => BrowserWindow,
-    localPdfUrl: (webContentsId: number, path: string) => Promise<string> = async () => {
-      throw new Error('Local PDF navigation is not configured.')
+    localFileUrl: (webContentsId: number, path: string) => Promise<string> = async () => {
+      throw new Error('Local file navigation is not configured.')
     }
   ) {
     this.registry = registry
     this.createWindow = createWindow
-    this.localPdfUrl = localPdfUrl
+    this.localFileUrl = localFileUrl
   }
 
   acceptArguments(argv: readonly string[]): void {
@@ -97,8 +111,8 @@ export class ExternalNavigationRouter {
       const url = externalNavigationTarget(argument)
       if (url) this.acceptTarget({ kind: 'url', value: url })
       else {
-        const path = localPdfArgument(argument)
-        if (path) this.acceptTarget({ kind: 'local-pdf', value: path })
+        const path = localFileArgument(argument)
+        if (path) this.acceptTarget({ kind: 'local-file', value: path })
       }
     }
   }
@@ -109,8 +123,8 @@ export class ExternalNavigationRouter {
   }
 
   acceptFile(path: string): void {
-    const target = localPdfArgument(path)
-    if (target) this.acceptTarget({ kind: 'local-pdf', value: target })
+    const target = localFileArgument(path)
+    if (target) this.acceptTarget({ kind: 'local-file', value: target })
   }
 
   rendererReady(window: BrowserWindow): void {
@@ -166,14 +180,14 @@ export class ExternalNavigationRouter {
       deliverUrl(target.value)
       return
     }
-    void this.localPdfUrl(window.webContents.id, target.value)
+    void this.localFileUrl(window.webContents.id, target.value)
       .then(deliverUrl)
       .catch((error: unknown) => {
         if (window.isDestroyed() || window.webContents.isDestroyed()) return
         window.webContents.send('vast:ui:notification', {
           tone: 'error',
-          title: 'PDF could not be opened',
-          message: 'Vast could not open this local PDF.',
+          title: 'File could not be opened',
+          message: 'Vast could not open this local file.',
           detail: error instanceof Error ? error.message : 'The local file is unavailable.'
         })
       })

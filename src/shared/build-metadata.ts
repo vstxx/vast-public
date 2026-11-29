@@ -5,7 +5,6 @@ export interface VastBuildMetadata {
   channel: VastReleaseChannel
   distributionChannel: VastDistributionChannel
   updateEnabled: boolean
-  obfuscate: boolean
   privateBuild: boolean
   releaseRepo: string
   performanceGpu: boolean
@@ -47,7 +46,6 @@ export function buildMetadataFromEnv(env: Record<string, string | undefined>): V
     channel,
     distributionChannel: normalizeDistributionChannel(stringValue(env, 'VAST_DISTRIBUTION_CHANNEL')),
     updateEnabled: envFlag(env, 'VAST_UPDATE_ENABLED', false),
-    obfuscate: envFlag(env, 'VAST_OBFUSCATE', false),
     privateBuild: envFlag(env, 'VAST_PRIVATE_BUILD', true),
     releaseRepo: stringValue(env, 'VAST_RELEASE_REPO') || 'vstxx/vast-public',
     performanceGpu: envFlag(env, 'VAST_PERFORMANCE_GPU', false),
@@ -84,7 +82,6 @@ export function publicReleaseMetadataFailures(metadata: VastBuildMetadata): stri
   if (metadata.distributionChannel === 'microsoft-store' && metadata.updateEnabled) {
     missing.push('VAST_UPDATE_ENABLED=0 for microsoft-store')
   }
-  if (!metadata.obfuscate) missing.push('VAST_OBFUSCATE=1')
   if (metadata.releaseRepo !== 'vstxx/vast-public') missing.push('release repository must be vstxx/vast-public')
 
   return missing

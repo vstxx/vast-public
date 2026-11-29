@@ -73,3 +73,19 @@ condition = "AND"
 paths = ['''^src/main/extensions/crx3-verifier\.ts$''']
 regexTarget = "secret"
 regexes = ['''^61f7f2a6bfcf74cd0bc1fe2497cc9b04254c658f79f2145392867ea8366367cf$''']
+
+[[allowlists]]
+targetRules = ["generic-api-key"]
+description = "Unit-test fixture: a placeholder 32-hex local-file grant token"
+condition = "AND"
+paths = ['''^tests/shared/browser-completeness\.test\.ts$''']
+regexTarget = "secret"
+regexes = ['''^0123456789abcdef0123456789abcdef$''']
+
+[[allowlists]]
+targetRules = ["generic-api-key"]
+description = "Unit-test fixture: a made-up reused password for the password checkup"
+condition = "AND"
+paths = ['''^tests/main/passwords/password-store\.test\.ts$''']
+regexTarget = "secret"
+regexes = ['''^Same-Strong-Pass-42$''']

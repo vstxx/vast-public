@@ -8,8 +8,8 @@ export interface GuestDocumentStartDependencies<Contents, Frame> {
   trustedHost: (contents: Contents) => boolean
   spoofingConfig: (contents: Contents, url: string) => DocumentSpoofingConfig | null
   privacyScript: (contents: Contents, url: string) => string
-  /** Site permissions still set to Ask, which the page should read as "prompt". */
-  undecidedPermissions: (contents: Contents, url: string) => string[]
+  /** The permission state the page should read for each name Vast decides. */
+  permissionStates: (contents: Contents, url: string) => Record<string, 'granted' | 'denied' | 'prompt'>
   documentRulesAllowed: (contents: Contents, url: string) => boolean
   /** Consumes the rules staged for this navigation; checks frame and URL itself. */
   takeDocumentRules: (contents: Contents, url: string, frame: Frame) => string[]
@@ -28,7 +28,7 @@ export function guestDocumentStartResponse<Contents, Frame>(
   request: unknown,
   dependencies: GuestDocumentStartDependencies<Contents, Frame>
 ): GuestDocumentStartResponse {
-  const response: GuestDocumentStartResponse = { spoofing: null, privacyScript: '', undecidedPermissions: [], documentRules: [] }
+  const response: GuestDocumentStartResponse = { spoofing: null, privacyScript: '', permissionStates: {}, documentRules: [] }
   if (!request || typeof request !== 'object') return response
   const { url, documentRules } = request as { url?: unknown; documentRules?: unknown }
   if (typeof url !== 'string') return response
@@ -46,8 +46,13 @@ export function guestDocumentStartResponse<Contents, Frame>(
       response.privacyScript = typeof script === 'string' ? script : ''
     } catch { /* Fall back to no document script. */ }
     try {
-      const names = dependencies.undecidedPermissions(contents, url)
-      response.undecidedPermissions = Array.isArray(names) ? names.filter((name): name is string => typeof name === 'string') : []
+      const states = dependencies.permissionStates(contents, url)
+      const valid = new Set(['granted', 'denied', 'prompt'])
+      if (states && typeof states === 'object') {
+        for (const [name, state] of Object.entries(states)) {
+          if (/^[a-z-]{1,40}$/.test(name) && valid.has(state)) response.permissionStates[name] = state
+        }
+      }
     } catch { /* Pages keep the native "denied" reading. */ }
   }
 

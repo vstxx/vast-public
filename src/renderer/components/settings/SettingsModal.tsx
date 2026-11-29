@@ -1,15 +1,18 @@
+import { flushProfile } from '../../store/profile-persistence'
 import { copyText } from '../../lib/clipboard'
+import { isValidSearchKeyword, isValidSearchTemplate, sanitizeCustomSearchEngines, type CustomSearchEngine } from '../../../shared/custom-search-engines'
+import { SECURE_DNS_PROVIDERS, isValidDohTemplate } from '../../../shared/secure-dns'
 import { paintableImageUrl } from '../../lib/paintable-image-url'
 import { Activity, Code2, Database, Eraser, FileDown, FileUp, Fingerprint, FlaskConical, FolderOpen, History, Keyboard, LockKeyhole, MapPin, MonitorCheck, Palette, Plus, RotateCcw, Search, Shield, Sparkles, Trash2, Wifi, X } from 'lucide-react'
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type InputHTMLAttributes, type ReactNode } from 'react'
 import { PresenceContext } from '../../lib/motion'
 import { useShallow } from 'zustand/react/shallow'
-import { DEFAULT_SETTINGS, DEFAULT_SHORTCUTS, INTERNAL_AUTOMATION_URL, INTERNAL_DIAGNOSTICS_URL, INTERNAL_NETWORK_URL, INTERNAL_ONBOARDING_URL, INTERNAL_SESSION_TIMELINE_URL, INTERNAL_SITE_DATA_URL, SEARCH_ENGINES } from '../../../shared/constants'
+import { DEFAULT_SETTINGS, DEFAULT_SHORTCUTS, INTERNAL_AUTOMATION_URL, INTERNAL_PASSWORDS_URL, INTERNAL_DIAGNOSTICS_URL, INTERNAL_NETWORK_URL, INTERNAL_ONBOARDING_URL, INTERNAL_SESSION_TIMELINE_URL, INTERNAL_SITE_DATA_URL, SEARCH_ENGINES } from '../../../shared/constants'
 import { getFeatureState, VastFeatures, type FeatureId, type FeatureState } from '../../../shared/feature-gates'
 import { resolveLayoutMode } from '../../../shared/layout-mode'
 import type { RelayClientSnapshot } from '../../../shared/relay-types'
 import { parseShortcut } from '../../../shared/shortcuts'
-import type { DataPathInfo, DefaultBrowserStatus, FingerprintingProtectionMode, MigrationReport, NewTabBackground, PermissionSetting, SpoofingBrowserProfile, SpoofingLocationMode, WebRtcPolicy, WorkspaceProxyMode, WorkspaceSessionMode } from '../../../shared/types'
+import type { BackupOperationProgress, DataPathInfo, DefaultBrowserStatus, FingerprintingProtectionMode, MigrationReport, NewTabBackground, PermissionSetting, SpoofingBrowserProfile, SpoofingLocationMode, WebRtcPolicy, WorkspaceProxyMode, WorkspaceSessionMode } from '../../../shared/types'
 import { useBrowserRuntime } from '../../app/browser-runtime'
 import { useBrowserStore, selectActiveTab, selectActiveWorkspace } from '../../store/browser-store'
 import { VastSelect, type VastSelectOption } from '../ui/VastSelect'
@@ -25,6 +28,7 @@ import { WorkspaceIcon } from '../workspaces/WorkspaceIcon'
 import { createActiveSectionStore, type ActiveSectionStore } from './active-section-store'
 import { SettingsHint } from './SettingsHint'
 import { VisualProfilesCard } from './VisualProfilesCard'
+import { sitePermissionLabel } from '../../../shared/permission-labels'
 import { normalizeSettingsSearchText, searchSettings, type SettingsSearchEntry, type SettingsSearchResult, type SettingsSearchSectionId } from './settings-search'
 
 const settingsNav: ReadonlyArray<readonly [SettingsSearchSectionId, typeof Palette]> = [
@@ -160,6 +164,11 @@ function SelectRow<T extends string>({
   )
 }
 
+const sitePermissionDecisionOptions: readonly VastSelectOption<'allow' | 'block'>[] = [
+  { value: 'allow', label: 'Allow' },
+  { value: 'block', label: 'Block' }
+]
+
 function RangeRow({
   label,
   help,
@@ -208,6 +217,152 @@ function TextRow({ label, help, ...inputProps }: { label: string; help?: string 
         <input {...inputProps} />
       </span>
     </label>
+  )
+}
+
+/** Site search: add a keyword and an https:// URL with %s, or remove one. */
+function CustomSearchEngineRows({ engines, defaultEngineId, onChange }: {
+  engines: CustomSearchEngine[]
+  defaultEngineId: string
+  onChange: (engines: CustomSearchEngine[], removedId?: string) => void
+}): JSX.Element {
+  const [name, setName] = useState('')
+  const [keyword, setKeyword] = useState('')
+  const [template, setTemplate] = useState('')
+  const reserved = new Set([...SEARCH_ENGINES.map((engine) => engine.shortcut), ...engines.map((engine) => engine.shortcut)])
+  const keywordValue = keyword.trim().toLowerCase()
+  const problem = !name.trim() && !keyword && !template
+    ? undefined
+    : !name.trim()
+      ? 'Enter a name.'
+      : !isValidSearchKeyword(keywordValue)
+        ? 'The keyword is one word: letters, numbers, dots or dashes.'
+        : reserved.has(keywordValue)
+          ? 'This keyword is already used.'
+          : !isValidSearchTemplate(template)
+            ? 'Enter an https:// address with %s where the search goes.'
+            : undefined
+  const ready = Boolean(name.trim() && keyword && template) && !problem
+  const add = (): void => {
+    if (!ready) return
+    onChange(sanitizeCustomSearchEngines([...engines, { id: '', name, shortcut: keywordValue, searchUrl: template }], new Set(SEARCH_ENGINES.map((engine) => engine.shortcut))))
+    setName('')
+    setKeyword('')
+    setTemplate('')
+  }
+  return (
+    <>
+      {engines.map((engine) => (
+        <ActionRow key={engine.id} label={engine.name} help={`Type “${engine.shortcut} ” then your search. ${engine.searchUrl}`}>
+          <VastButton
+            variant="secondary"
+            size="sm"
+            onClick={() => onChange(engines.filter((item) => item.id !== engine.id), engine.id)}
+          >
+            {engine.id === defaultEngineId ? 'Remove (default)' : 'Remove'}
+          </VastButton>
+        </ActionRow>
+      ))}
+      <div className="settings-row">
+        <RowLabel label="Add site search" help={problem ?? 'For example: Wikipedia, keyword w, https://en.wikipedia.org/w/index.php?search=%s'} />
+        <span className="settings-row-control flex flex-wrap justify-end gap-2">
+          <input aria-label="Name" placeholder="Name" value={name} onChange={(event) => setName(event.target.value)} className="w-28" />
+          <input aria-label="Keyword" placeholder="Keyword" value={keyword} onChange={(event) => setKeyword(event.target.value)} className="w-24" />
+          <input aria-label="URL with %s" placeholder="https://example.com/search?q=%s" value={template} onChange={(event) => setTemplate(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') add() }} className="w-64" />
+          <VastButton variant="secondary" size="sm" disabled={!ready} onClick={add}>Add</VastButton>
+        </span>
+      </div>
+    </>
+  )
+}
+
+/** Custom DNS-over-HTTPS template; saved only when it is a valid https URL. */
+function SecureDnsTemplateRow({ value, onSave }: { value: string; onSave: (template: string) => void }): JSX.Element {
+  const [draft, setDraft] = useState(value)
+  useEffect(() => setDraft(value), [value])
+  const valid = isValidDohTemplate(draft)
+  return (
+    <label className="settings-row">
+      <RowLabel
+        label="Custom provider"
+        help={draft && !valid ? 'Enter an https:// DNS-over-HTTPS address, for example https://dns.example/dns-query{?dns}.' : 'Until a valid address is saved, Vast uses Automatic.'}
+      />
+      <span className="settings-row-control">
+        <input
+          value={draft}
+          placeholder="https://dns.example/dns-query{?dns}"
+          aria-invalid={Boolean(draft) && !valid}
+          onChange={(event) => setDraft(event.target.value)}
+          onBlur={() => { if (valid && draft.trim() !== value) onSave(draft.trim()) }}
+          onKeyDown={(event) => { if (event.key === 'Enter' && valid) onSave(draft.trim()) }}
+        />
+      </span>
+    </label>
+  )
+}
+
+/** Spell check: on/off, dictionary language and the words added to it. */
+function SpellcheckRows({ enabled, languages, onChange }: {
+  enabled: boolean
+  languages: string[]
+  onChange: (patch: { spellcheck?: boolean; spellcheckLanguages?: string[] }) => void
+}): JSX.Element {
+  const [info, setInfo] = useState<{ languages: string[]; words: string[]; platform: string } | null>(null)
+  const refresh = (): void => {
+    void window.vast.browser.spellcheckInfo().then((result) => { if (result.ok) setInfo(result) }).catch(() => undefined)
+  }
+  useEffect(refresh, [])
+  const languageNames = useMemo(() => {
+    try {
+      return new Intl.DisplayNames(undefined, { type: 'language' })
+    } catch {
+      return undefined
+    }
+  }, [])
+  const label = (code: string): string => {
+    try {
+      return languageNames?.of(code) ?? code
+    } catch {
+      return code
+    }
+  }
+  return (
+    <>
+      <ToggleRow
+        label="Check spelling"
+        help="Underlines misspelled words in text you type on websites. Right-click a word for suggestions."
+        checked={enabled}
+        onChange={(spellcheck) => onChange({ spellcheck })}
+      />
+      {enabled && info && info.platform !== 'darwin' && info.languages.length > 0 && (
+        <SelectRow
+          label="Spelling language"
+          value={languages[0] ?? ''}
+          onChange={(language) => onChange({ spellcheckLanguages: language ? [language] : [] })}
+          options={[{ value: '', label: 'Same as Vast' }, ...info.languages.map((code) => ({ value: code, label: `${label(code)} (${code})` }))]}
+        />
+      )}
+      {enabled && info && info.platform === 'darwin' && (
+        <ActionRow label="Spelling language" help="On macOS, spell check uses the languages chosen in System Settings → Keyboard → Text Input.">{null}</ActionRow>
+      )}
+      {enabled && info && info.words.length > 0 && (
+        <ActionRow label="Added words" help="Words you added with Add to dictionary.">
+          <span className="flex max-w-[360px] flex-wrap justify-end gap-1.5">
+            {info.words.slice(0, 60).map((word) => (
+              <button
+                key={word}
+                type="button"
+                title={`Remove ${word}`}
+                onClick={() => void window.vast.browser.removeDictionaryWord(word).then(refresh)}
+                className="vast-button vast-button--ghost vast-button--xs"
+              >
+                {word} <X className="h-3 w-3" />
+              </button>
+            ))}
+          </span>
+        </ActionRow>
+      )}
+    </>
   )
 }
 
@@ -298,14 +453,22 @@ function FeatureToggleSetting({
 const SHORTCUT_LABELS: Record<string, readonly [string, string?]> = {
   commandPalette: ['Command palette'],
   focusAddress: ['Focus address bar'],
+  focusAddressAlt: ['Focus address bar (second key)'],
   newTab: ['New tab'],
   closeTab: ['Close tab'],
   nextTab: ['Next tab'],
   previousTab: ['Previous tab'],
   reload: ['Reload'],
+  hardReload: ['Reload without cache', 'Fetches the page again instead of using cached files.'],
+  hardReloadAlt: ['Reload without cache (second key)'],
   reopenClosedTab: ['Reopen closed tab'],
   toggleSidebar: ['Sidebar or side panel', 'Collapses the sidebar in the vertical layout; shows or hides the side panel in other layouts.'],
   findInPage: ['Find in page'],
+  findNext: ['Find next'],
+  findPrevious: ['Find previous'],
+  openFile: ['Open file'],
+  savePage: ['Save page as'],
+  viewSource: ['View page source'],
   back: ['Back'],
   forward: ['Forward'],
   zoomIn: ['Zoom in'],
@@ -392,6 +555,8 @@ export function SettingsModal(): JSX.Element | null {
 
   const [dataPathInfo, setDataPathInfo] = useState<DataPathInfo | null>(null)
   const [dataActionBusy, setDataActionBusy] = useState<'export' | 'import' | 'change' | 'open' | null>(null)
+  const [backupProgress, setBackupProgress] = useState<BackupOperationProgress | null>(null)
+  const [cancellingBackup, setCancellingBackup] = useState(false)
   const [migrationReport, setMigrationReport] = useState<MigrationReport | null>(null)
   const [dataMessage, setDataMessage] = useState('')
   const [appVersion, setAppVersion] = useState('Loading...')
@@ -506,7 +671,12 @@ export function SettingsModal(): JSX.Element | null {
     }
     let cancelled = false
     void window.vast.app.diagnostics().then((diagnostics) => {
-      if (!cancelled) setAppVersion((diagnostics as { appVersion?: string }).appVersion ?? 'Unavailable')
+      if (cancelled) return
+      const { appVersion: version, releaseChannel } = diagnostics as { appVersion?: string; releaseChannel?: string }
+      // Pre-release channels are named after the number ("1.0.0 Alpha"); the
+      // number itself stays plain so extension compatibility checks match.
+      const channel = releaseChannel === 'alpha' ? 'Alpha' : releaseChannel === 'beta' ? 'Beta' : releaseChannel === 'dev' ? 'Dev' : ''
+      setAppVersion(version ? `${version}${channel ? ` ${channel}` : ''}` : 'Unavailable')
     })
     return () => {
       cancelled = true
@@ -621,19 +791,16 @@ export function SettingsModal(): JSX.Element | null {
     }
   }, [open, visibleSettingsNav])
 
-  const exportFullBackupFromSettings = async (): Promise<MigrationReport> => {
-    const state = useBrowserStore.getState()
-    if (!state.hydrated) {
-      return { ok: false, error: 'Could not export Vast profile data because the current browser state has not finished loading.' }
+  useEffect(() => window.vast.storage.onBackupProgress(setBackupProgress), [])
+
+  const cancelBackup = async (): Promise<void> => {
+    setCancellingBackup(true)
+    try {
+      if (!await window.vast.storage.cancelFullBackup()) setCancellingBackup(false)
+    } catch (error) {
+      setDataMessage(error instanceof Error ? error.message : 'Could not cancel the backup.')
+      setCancellingBackup(false)
     }
-    const flushResult = await window.vast.storage.flush(state.toPersistedData())
-    if (!flushResult.ok) {
-      return {
-        ok: false,
-        error: `Could not export Vast profile data because the latest browser state could not be saved. ${flushResult.error ?? ''}`.trim()
-      }
-    }
-    return window.vast.storage.exportFullBackup()
   }
 
   const refreshDataPathInfo = async (): Promise<void> => {
@@ -651,7 +818,14 @@ export function SettingsModal(): JSX.Element | null {
     setDataActionBusy(action)
     setDataMessage('')
     setMigrationReport(null)
+    setBackupProgress(null)
+    setCancellingBackup(false)
     try {
+      if (action !== 'open') {
+        if (!useBrowserStore.getState().hydrated) throw new Error('Wait for the current Vast profile to finish loading.')
+        const saved = await flushProfile()
+        if (!saved.ok) throw new Error(saved.error ?? 'Could not save the current Vast profile.')
+      }
       const result = await task()
       if (!result.ok) {
         setDataMessage(result.error ?? 'Data operation failed.')
@@ -671,6 +845,8 @@ export function SettingsModal(): JSX.Element | null {
       setDataMessage(error instanceof Error ? error.message : 'Data operation failed.')
     } finally {
       setDataActionBusy(null)
+      setBackupProgress(null)
+      setCancellingBackup(false)
     }
   }
 
@@ -1024,7 +1200,7 @@ export function SettingsModal(): JSX.Element | null {
                   <div className="settings-rows">
                     <RangeRow label="Corner radius" help="Base roundness shared by windows, cards, and controls." value={settings.appearance.cornerRadius} min={6} max={36} suffix="px" onChange={(cornerRadius) => updateSettings({ appearance: { cornerRadius } })} />
                     <RangeRow label="Background blur" help="How strongly Settings, the command palette, and dialogs blur the page behind them." value={settings.appearance.blurIntensity} onChange={(blurIntensity) => updateSettings({ appearance: { blurIntensity } })} />
-                    <RangeRow label="Transparency" help="How see-through everything floating over pages is: the side panel, menus, popovers, notifications, dialogs, Settings, and the command palette. The sidebar and toolbars stay solid." value={settings.appearance.transparency} onChange={(transparency) => updateSettings({ appearance: { transparency } })} />
+                    <RangeRow label="Transparency" help="How see-through floating surfaces are, including address suggestions, menus, the side panel, and dialogs." value={settings.appearance.transparency} onChange={(transparency) => updateSettings({ appearance: { transparency } })} />
                     <RangeRow label="Frost" help="How frosted see-through surfaces are. Dialogs, Settings, and the palette use Background blur instead. No effect at 0 transparency." value={settings.appearance.glassIntensity} onChange={(glassIntensity) => updateSettings({ appearance: { glassIntensity } })} />
                     <RangeRow label="Glow" help="Accent light blooming around panels." value={settings.appearance.glowIntensity} onChange={(glowIntensity) => updateSettings({ appearance: { glowIntensity } })} />
                     <RangeRow label="Borders" help="Visibility of surface outlines." value={settings.appearance.borderIntensity} onChange={(borderIntensity) => updateSettings({ appearance: { borderIntensity } })} />
@@ -1042,6 +1218,11 @@ export function SettingsModal(): JSX.Element | null {
                 <h2>Advanced</h2>
               </div>
               <div className="settings-rows">
+                <SpellcheckRows
+                  enabled={settings.advanced.spellcheck}
+                  languages={settings.advanced.spellcheckLanguages}
+                  onChange={(patch) => updateSettings({ advanced: { ...settings.advanced, ...patch } })}
+                />
                 <ToggleRow
                   label="Compact sidebar"
                   help="Tighter spacing for tabs and workspaces in the vertical layout's sidebar. Same as Sidebar density in Appearance."
@@ -1247,11 +1428,10 @@ export function SettingsModal(): JSX.Element | null {
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <div className="settings-card-title mb-1">Vast Services</div>
-                    <div className="text-[11px] font-medium uppercase tracking-[0.12em] text-vast-soft">
-                      Relay {relayStatusLabel}
+                    <div className="text-xs text-vast-soft">
+                      Relay {relayStatusLabel.toLowerCase()}
                     </div>
                   </div>
-                  <span className="rounded-control border border-white/10 px-2.5 py-1 text-[11px] text-vast-soft">No browsing telemetry</span>
                 </div>
                 <p className="mt-3 max-w-4xl text-xs leading-5 text-vast-soft">
                   Official public builds use production Vast Relay for signed service and update notices. A check-in sends a random installation ID, the Vast version, cumulative launch count, and instance kind; Relay derives first-seen and last-seen times. It does not receive browsing history, visited URLs, searches, tabs, bookmarks, page content, passwords, cookies, account identity, device fingerprints, session duration, or notice interaction events. Cloudflare may process request IPs ephemerally for transport security and rate limiting; Vast does not store them in the Relay database.
@@ -1430,11 +1610,46 @@ export function SettingsModal(): JSX.Element | null {
               </div>
               <div className="settings-rows">
                 <ToggleRow
+                  label="Offer to save passwords"
+                  help="After you sign in, Vast asks whether to save the password. Saved passwords are encrypted by your operating system."
+                  checked={settings.passwords.offerToSave}
+                  onChange={(offerToSave) => updateSettings({ passwords: { ...settings.passwords, offerToSave } })}
+                />
+                <ToggleRow
+                  label="Show saved passwords under login fields"
+                  help="Pick an account to fill the username and password."
+                  checked={settings.passwords.autofill}
+                  onChange={(autofill) => updateSettings({ passwords: { ...settings.passwords, autofill } })}
+                />
+                <ActionRow label="Passwords" help="See, edit, import or export saved passwords.">
+                  <VastButton variant="secondary" size="sm" onClick={() => { runtime.openUrlInNewTab(INTERNAL_PASSWORDS_URL); setOpen(false) }}>Manage</VastButton>
+                </ActionRow>
+                <ToggleRow
                   label="HTTPS-only mode"
                   help="Prefer encrypted connections for site requests."
                   checked={settings.security.httpsOnlyMode}
                   onChange={(httpsOnlyMode) => updateSettings({ security: { ...settings.security, httpsOnlyMode } })}
                 />
+                <SelectRow
+                  label="Secure DNS"
+                  help="Looks up site addresses over an encrypted connection. Automatic uses your current DNS provider when it supports this and ordinary DNS otherwise; a chosen provider is always used, and sites fail to load if it cannot be reached."
+                  value={settings.security.secureDns}
+                  onChange={(secureDns) => updateSettings({ security: { ...settings.security, secureDns } })}
+                  options={[
+                    { value: 'automatic', label: 'Automatic' },
+                    { value: 'cloudflare', label: SECURE_DNS_PROVIDERS.cloudflare.label },
+                    { value: 'google', label: SECURE_DNS_PROVIDERS.google.label },
+                    { value: 'quad9', label: SECURE_DNS_PROVIDERS.quad9.label },
+                    { value: 'custom', label: 'Custom' },
+                    { value: 'off', label: 'Off' }
+                  ]}
+                />
+                {settings.security.secureDns === 'custom' && (
+                  <SecureDnsTemplateRow
+                    value={settings.security.secureDnsCustomTemplate}
+                    onSave={(secureDnsCustomTemplate) => updateSettings({ security: { ...settings.security, secureDnsCustomTemplate } })}
+                  />
+                )}
                 <ToggleRow
                   label="External link confirmation"
                   help="Ask before opening links that launch other apps."
@@ -1446,7 +1661,10 @@ export function SettingsModal(): JSX.Element | null {
                   <VastButton
                     variant="secondary"
                     size="sm"
-                    onClick={() => updateSettings({ security: { ...settings.security, httpsOnlyMode: false, confirmExternalLinks: false, warnDangerousDownloads: true, sitePermissions: [] } })}
+                    onClick={() => {
+                      updateSettings({ security: { ...settings.security, httpsOnlyMode: false, confirmExternalLinks: false, warnDangerousDownloads: true } })
+                      void window.vast.privacy.clearSitePermissions()
+                    }}
                   >
                     <Shield className="h-4 w-4" />
                     Reset
@@ -1472,6 +1690,12 @@ export function SettingsModal(): JSX.Element | null {
                 <SelectRow label="Notifications" value={settings.security.permissionNotifications} onChange={(permissionNotifications: PermissionSetting) => updateSettings({ security: { ...settings.security, permissionNotifications } })} options={permissionOptions} />
                 <SelectRow label="Clipboard" value={settings.security.permissionClipboard} onChange={(permissionClipboard: PermissionSetting) => updateSettings({ security: { ...settings.security, permissionClipboard } })} options={permissionOptions} />
                 <SelectRow label="Fullscreen" value={settings.security.permissionFullscreen} onChange={(permissionFullscreen: PermissionSetting) => updateSettings({ security: { ...settings.security, permissionFullscreen } })} options={permissionOptions} />
+                <SelectRow label="Mouse pointer lock" help="Games and remote desktops hide the pointer and read mouse movement. Esc always releases it." value={settings.security.permissionPointerLock} onChange={(permissionPointerLock: PermissionSetting) => updateSettings({ security: { ...settings.security, permissionPointerLock } })} options={permissionOptions} />
+                <SelectRow label="Keyboard lock" help="In full screen, sites receive system keys such as Alt+Tab. Press and hold Esc to exit." value={settings.security.permissionKeyboardLock} onChange={(permissionKeyboardLock: PermissionSetting) => updateSettings({ security: { ...settings.security, permissionKeyboardLock } })} options={permissionOptions} />
+                <SelectRow label="Window management" help="Sites see all your displays and place windows or full screen on them." value={settings.security.permissionWindowManagement} onChange={(permissionWindowManagement: PermissionSetting) => updateSettings({ security: { ...settings.security, permissionWindowManagement } })} options={permissionOptions} />
+                <SelectRow label="Local network" help="Sites reach devices on your network or apps on this computer." value={settings.security.permissionLocalNetwork} onChange={(permissionLocalNetwork: PermissionSetting) => updateSettings({ security: { ...settings.security, permissionLocalNetwork } })} options={permissionOptions} />
+                <SelectRow label="File editing" help="Sites save changes to files and folders you open with them." value={settings.security.permissionFileEditing} onChange={(permissionFileEditing: PermissionSetting) => updateSettings({ security: { ...settings.security, permissionFileEditing } })} options={permissionOptions} />
+                <SelectRow label="USB, HID and serial devices" help="Sites ask to connect to a device you choose. Allow still shows the device chooser." value={settings.security.permissionDevices} onChange={(permissionDevices: PermissionSetting) => updateSettings({ security: { ...settings.security, permissionDevices } })} options={permissionOptions} />
               </div>
               <div className="settings-card mt-3.5">
                 <h3 className="settings-card-title">Per-site permissions</h3>
@@ -1480,17 +1704,24 @@ export function SettingsModal(): JSX.Element | null {
                 ) : (
                   <div className="settings-rows">
                     {(settings.security.sitePermissions ?? []).map((item) => (
-                      <div key={`${item.origin}-${item.workspaceId ?? 'shared'}-${item.permission}`} className="settings-row">
-                        <span className="settings-row-label min-w-0 truncate">
-                          {item.origin} / {workspaces.find((workspace) => workspace.id === item.workspaceId)?.name ?? 'Shared'} / {item.permission}: <span className="font-semibold">{item.setting}</span>
+                      <div key={`${item.origin}-${item.workspaceId ?? 'shared'}-${item.permission}-${item.embeddingOrigin ?? ''}`} className="settings-row">
+                        <span className="settings-row-label min-w-0 truncate" title={item.embeddingOrigin ? `${item.origin} on ${item.embeddingOrigin}` : item.origin}>
+                          {item.origin}{item.embeddingOrigin ? ` on ${item.embeddingOrigin}` : ''} / {workspaces.find((workspace) => workspace.id === item.workspaceId)?.name ?? 'Shared'} / {sitePermissionLabel(item.permission)}
                         </span>
-                        <span className="settings-row-control">
+                        <span className="settings-row-control flex items-center gap-1.5">
+                          <VastSelect
+                            value={item.setting}
+                            options={sitePermissionDecisionOptions}
+                            ariaLabel={`${sitePermissionLabel(item.permission)} for ${item.origin}`}
+                            className="settings-select-control"
+                            onChange={(setting) => void window.vast.privacy.changeSitePermission({ origin: item.origin, workspaceId: item.workspaceId, kind: item.permission, embeddingOrigin: item.embeddingOrigin, setting })}
+                          />
                           <VastButton
                             variant="quiet"
                             size="sm"
-                            onClick={() => updateSettings({ security: { ...settings.security, sitePermissions: (settings.security.sitePermissions ?? []).filter((override) => !(override.origin === item.origin && override.permission === item.permission && override.workspaceId === item.workspaceId)) } })}
+                            onClick={() => void window.vast.privacy.changeSitePermission({ origin: item.origin, workspaceId: item.workspaceId, kind: item.permission, embeddingOrigin: item.embeddingOrigin })}
                           >
-                            Revoke
+                            Reset
                           </VastButton>
                         </span>
                       </div>
@@ -1509,7 +1740,15 @@ export function SettingsModal(): JSX.Element | null {
                   label="Search engine"
                   value={settings.defaultSearchEngine}
                   onChange={(defaultSearchEngine) => updateSettings({ defaultSearchEngine })}
-                  options={SEARCH_ENGINES.map((engine) => ({ value: engine.id, label: engine.name }))}
+                  options={[...SEARCH_ENGINES, ...settings.customSearchEngines].map((engine) => ({ value: engine.id, label: engine.name }))}
+                />
+                <CustomSearchEngineRows
+                  engines={settings.customSearchEngines}
+                  defaultEngineId={settings.defaultSearchEngine}
+                  onChange={(customSearchEngines, removedId) => updateSettings({
+                    customSearchEngines,
+                    ...(removedId && removedId === settings.defaultSearchEngine ? { defaultSearchEngine: SEARCH_ENGINES[0].id } : {})
+                  })}
                 />
                 <SelectRow
                   label="Startup"
@@ -1768,7 +2007,7 @@ export function SettingsModal(): JSX.Element | null {
                   <VastButton
                     variant="secondary"
                     size="sm"
-                    disabled={dataActionBusy === 'open'}
+                    disabled={dataActionBusy !== null}
                     onClick={() => void runDataAction('open', async () => {
                       const result = await window.vast.dataPath.openDataFolder()
                       return result.ok ? { ok: true, warnings: ['Opened current Vast data directory.'] } : result
@@ -1780,7 +2019,7 @@ export function SettingsModal(): JSX.Element | null {
                   <VastButton
                     variant="secondary"
                     size="sm"
-                    disabled={dataActionBusy === 'change'}
+                    disabled={dataActionBusy !== null}
                     onClick={() => void runDataAction('change', () => window.vast.dataPath.changeDataDirectory())}
                   >
                     <Database className="h-4 w-4" />
@@ -1818,8 +2057,8 @@ export function SettingsModal(): JSX.Element | null {
                   <VastButton
                     variant="secondary"
                     size="sm"
-                    disabled={dataActionBusy === 'export'}
-                    onClick={() => void runDataAction('export', exportFullBackupFromSettings)}
+                    disabled={dataActionBusy !== null}
+                    onClick={() => void runDataAction('export', () => window.vast.storage.exportFullBackup())}
                   >
                     <FileDown className="h-4 w-4" />
                     Export all Vast data
@@ -1829,7 +2068,7 @@ export function SettingsModal(): JSX.Element | null {
                   <VastButton
                     variant="secondary"
                     size="sm"
-                    disabled={dataActionBusy === 'import'}
+                    disabled={dataActionBusy !== null}
                     onClick={() => void runDataAction('import', () => window.vast.storage.importFullBackup())}
                   >
                     <FileUp className="h-4 w-4" />
@@ -1837,6 +2076,32 @@ export function SettingsModal(): JSX.Element | null {
                   </VastButton>
                 </ActionRow>
               </div>
+              {dataActionBusy && backupProgress && (
+                <div className="settings-card mt-3.5 flex items-center justify-between gap-4 text-xs text-vast-soft">
+                  <div className="min-w-0 flex-1">
+                    <div role="status">
+                      {cancellingBackup ? 'Cancelling…'
+                        : backupProgress.phase === 'preparing' ? 'Preparing backup files…'
+                          : backupProgress.phase === 'exporting' ? 'Writing backup…'
+                            : backupProgress.phase === 'restoring' ? 'Verifying and restoring files…'
+                              : 'Finishing…'}
+                    </div>
+                    {backupProgress.totalBytes > 0 && (
+                      <progress
+                        aria-label="Backup operation progress"
+                        className="mt-2 block w-full"
+                        max={backupProgress.totalBytes}
+                        value={backupProgress.processedBytes}
+                      />
+                    )}
+                  </div>
+                  {backupProgress.phase !== 'finalizing' && (
+                    <VastButton variant="secondary" size="sm" disabled={cancellingBackup} onClick={() => void cancelBackup()}>
+                      Cancel
+                    </VastButton>
+                  )}
+                </div>
+              )}
               {(dataMessage || migrationReport) && (
                 <div className="settings-card mt-3.5 text-xs leading-5 text-vast-soft">
                   <div className="mb-2 text-sm font-semibold text-white">Backup report</div>

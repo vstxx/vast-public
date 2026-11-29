@@ -46,3 +46,13 @@ test('default-browser registration never writes generic protocol or UserChoice k
   assert.match(defaultBrowserSource, /distributionChannel === 'microsoft-store'/)
   assert.match(defaultBrowserSource, /ms-settings:defaultapps/)
 })
+
+test('NSIS offers Vast for web documents without taking the default, and removes only its own entries', () => {
+  for (const extension of ['htm', 'html', 'shtml', 'xht', 'xhtml', 'svg']) {
+    assert.match(installerNsh, new RegExp(String.raw`WriteRegNone\s+HKCU\s+"Software\\Classes\\\.${extension}\\OpenWithProgids"\s+"VastHTML"`))
+    assert.match(installerNsh, new RegExp(String.raw`DeleteRegValue\s+HKCU\s+"Software\\Classes\\\.${extension}\\OpenWithProgids"\s+"VastHTML"`))
+    assert.doesNotMatch(uninstallCommands, new RegExp(String.raw`DeleteRegKey\s+HKCU\s+"Software\\Classes\\\.${extension}"`, 'i'))
+  }
+  assert.match(installerNsh, new RegExp(String.raw`Software\\Classes\\VastHTML\\shell\\open\\command`))
+  assert.match(defaultBrowserSource, /WEB_DOCUMENT_EXTENSIONS = \['\.htm', '\.html'/)
+})

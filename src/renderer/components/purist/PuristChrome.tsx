@@ -1,16 +1,20 @@
 import { CircleAlert, LoaderCircle, LockKeyhole, Moon, Plus, Volume2, X } from 'lucide-react'
+import { useExternalTabDrop } from '../../lib/use-external-tab-drop'
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type WheelEvent } from 'react'
 import type { Tab, TabGroup } from '../../../shared/types'
 import { selectActiveTab, selectActiveWorkspace, useBrowserStore } from '../../store/browser-store'
 import { openTabContextMenu } from '../../lib/context-menu'
 import { useTabMotion } from '../../lib/tab-motion'
-import { beginTabDrag, consumeTabDrop, recordTabDrop } from '../../lib/tab-drag-session'
-import { getEffectiveTabUrl, isSecureUrl } from '../../lib/url'
+import { beginTabDrag, consumeTabDrop } from '../../lib/tab-drag-session'
+import { useTabReorderDrop } from '../../lib/use-tab-reorder-drop'
+import { getEffectiveTabUrl, isInternalUrl, tabSecurityLevel } from '../../lib/url'
+import { isTabAsleep, tabLifecycleLabel } from '../../store/tab-lifecycle'
 import { AddressBar } from '../browser/AddressBar'
 import { BookmarksBar, WorkspacePopover } from '../horizontal/HorizontalChrome'
 import { Favicon } from '../ui/Favicon'
 import { WindowControls } from '../window/WindowControls'
 import './purist.css'
+import { CaptureIndicator } from '../ui/CaptureIndicator'
 
 const TAB_TEAR_OUT_MARGIN = 18
 const ISLAND_COLLAPSE_DELAY = 850
@@ -163,7 +167,7 @@ export function PuristChrome(): JSX.Element {
           onClick={openAddress}
           className="topbar-island-compact no-drag absolute inset-0 flex w-full items-center justify-center gap-1.5 px-5 text-center"
         >
-          {activeTab && isSecureUrl(getEffectiveTabUrl(activeTab.url)) && <LockKeyhole className="h-2.5 w-2.5 shrink-0" strokeWidth={2} />}
+          {activeTab && tabSecurityLevel(activeTab) === 'secure' && <LockKeyhole className="h-2.5 w-2.5 shrink-0" strokeWidth={2} />}
           <span className="min-w-0 truncate text-[11px] font-medium leading-none">{addressLabel}</span>
           {showLoadingProgress && (
             <span
@@ -213,10 +217,10 @@ function PuristTabStrip(): JSX.Element {
   const activateTab = useBrowserStore((state) => state.activateTab)
   const closeTab = useBrowserStore((state) => state.closeTab)
   const createTab = useBrowserStore((state) => state.createTab)
-  const moveTab = useBrowserStore((state) => state.moveTab)
-  const [dragTargetId, setDragTargetId] = useState<string | null>(null)
   const [overflowEdges, setOverflowEdges] = useState({ left: false, right: false })
   const stripRef = useRef<HTMLDivElement | null>(null)
+  const externalDrop = useExternalTabDrop<HTMLDivElement>()
+  const reorderDrop = useTabReorderDrop(stripRef, 'x')
 
   const workspaceGroups = useMemo(
     () => groups.filter((group) => group.workspaceId === workspace?.id).sort((a, b) => a.order - b.order),
@@ -264,16 +268,6 @@ function PuristTabStrip(): JSX.Element {
     return () => window.cancelAnimationFrame(frame)
   }, [workspace?.activeTabId])
 
-  const onDrop = (event: DragEvent<HTMLDivElement>, targetId: string): void => {
-    event.preventDefault()
-    const draggedId = event.dataTransfer.getData('text/plain')
-    if (draggedId) {
-      recordTabDrop(draggedId)
-      moveTab(draggedId, targetId)
-    }
-    setDragTargetId(null)
-  }
-
   const onTabDragEnd = (event: DragEvent<HTMLDivElement>, tab: Tab): void => {
     if (consumeTabDrop(tab.id)) return
     if (!shouldDetachPuristTab(event, stripRef.current)) return
@@ -310,12 +304,22 @@ function PuristTabStrip(): JSX.Element {
     <div className="purist-tab-bar drag flex min-w-0 flex-1 items-center gap-1">
       <div
         ref={stripRef}
+        onDragOver={(event) => {
+          reorderDrop.onDragOver(event)
+          externalDrop.onDragOver(event)
+        }}
+        onDragLeave={reorderDrop.onDragLeave}
+        onDrop={(event) => {
+          reorderDrop.onDrop(event)
+          externalDrop.onDrop(event)
+        }}
         data-overflow-left={overflowEdges.left}
         data-overflow-right={overflowEdges.right}
         onScroll={updateOverflowEdges}
         onWheel={onWheel}
-        className="purist-tab-viewport no-drag flex min-w-0 flex-1 items-center gap-1 overflow-x-auto overflow-y-hidden"
+        className="purist-tab-viewport no-drag relative flex min-w-0 flex-1 items-center gap-1 overflow-x-auto overflow-y-hidden"
       >
+        <div ref={reorderDrop.indicatorRef} aria-hidden="true" className="tab-drop-indicator" data-axis="x" />
         <div role="tablist" aria-label="Open tabs" className="contents">
           {workspaceTabs.map((tab, index) => (
             <div key={tab.id} className="contents">
@@ -326,16 +330,12 @@ function PuristTabStrip(): JSX.Element {
                 tab={tab}
                 active={tab.id === workspace?.activeTabId}
                 group={tab.groupId ? workspaceGroupById.get(tab.groupId) : undefined}
-                dragTarget={dragTargetId === tab.id}
                 layoutKey={tabLayoutKey}
                 onActivate={() => activateTab(tab.id)}
                 onClose={() => {
                   closeTab(tab.id)
                 }}
-                onDrop={(event) => onDrop(event, tab.id)}
                 onDragEnd={(event) => onTabDragEnd(event, tab)}
-                onDragTarget={() => setDragTargetId(tab.id)}
-                onDragExit={() => setDragTargetId(null)}
               />
             </div>
           ))}
@@ -360,26 +360,18 @@ function PuristTabComponent({
   tab,
   active,
   group,
-  dragTarget,
   layoutKey,
   onActivate,
   onClose,
-  onDrop,
-  onDragEnd,
-  onDragTarget,
-  onDragExit
+  onDragEnd
 }: {
   tab: Tab
   active: boolean
   group?: TabGroup
-  dragTarget: boolean
   layoutKey: string
   onActivate: () => void
   onClose: () => void
-  onDrop: (event: DragEvent<HTMLDivElement>) => void
   onDragEnd: (event: DragEvent<HTMLDivElement>) => void
-  onDragTarget: () => void
-  onDragExit: () => void
 }): JSX.Element {
   const motionRef = useTabMotion<HTMLDivElement>(tab.id, layoutKey)
   const groupIsNamed = Boolean(group && group.name.toLowerCase() !== 'today')
@@ -389,31 +381,23 @@ function PuristTabComponent({
       ref={motionRef}
       data-tab-motion-id={tab.id}
       data-pinned={tab.pinned}
+      data-tab-pinned={tab.pinned}
       draggable
       onDragStart={(event) => {
-        beginTabDrag(tab.id, event.dataTransfer)
+        beginTabDrag(tab.id, event.dataTransfer, event.currentTarget)
       }}
-      onDragEnd={(event) => {
-        onDragEnd(event)
-        onDragExit()
-      }}
-      onDragOver={(event) => {
-        event.preventDefault()
-        onDragTarget()
-      }}
-      onDragLeave={onDragExit}
-      onDrop={onDrop}
+      onDragEnd={onDragEnd}
       onContextMenu={(event) => {
         event.preventDefault()
         openTabContextMenu(tab, event.clientX, event.clientY)
       }}
-      className={`purist-tab no-drag group relative h-8 shrink-0 ${tab.pinned ? 'is-pinned' : ''} ${active ? 'is-active' : ''} ${dragTarget ? 'is-drag-target' : ''}`}
+      className={`purist-tab no-drag group relative h-8 shrink-0 ${tab.pinned ? 'is-pinned' : ''} ${active ? 'is-active' : ''}`}
     >
       <button
         type="button"
         role="tab"
         aria-selected={active}
-        title={`${tab.title}\n${tab.pinned ? 'Pinned · ' : ''}${tab.lifecycle}`}
+        title={`${tab.title}\n${tab.pinned ? 'Pinned · ' : ''}${tabLifecycleLabel(tab, active, isInternalUrl(tab.url))}`}
         onClick={onActivate}
         onAuxClick={(event) => {
           if (event.button === 1) onClose()
@@ -424,8 +408,9 @@ function PuristTabComponent({
         {!tab.pinned && <span className="purist-tab-title min-w-0 flex-1 truncate text-xs font-medium">{tab.title}</span>}
         {!tab.pinned && tab.status === 'loading' && <LoaderCircle className="h-3.5 w-3.5 shrink-0 animate-spin" aria-label="Loading" />}
         {!tab.pinned && tab.status === 'error' && <CircleAlert className="h-3.5 w-3.5 shrink-0 text-red-300" aria-label="Load failed" />}
+        <CaptureIndicator capture={tab.capture} compact={tab.pinned} />
         {!tab.pinned && tab.muted && <Volume2 className="h-3.5 w-3.5 shrink-0" aria-label="Muted" />}
-        {!tab.pinned && tab.lifecycle === 'sleeping' && <Moon className="h-3.5 w-3.5 shrink-0" aria-label="Sleeping" />}
+        {!tab.pinned && !active && isTabAsleep(tab, isInternalUrl(tab.url)) && <Moon className="h-3.5 w-3.5 shrink-0" aria-label="Asleep, reloads when opened" />}
         {groupIsNamed && (
           <span
             aria-label={`Tab group: ${group?.name}`}
@@ -457,6 +442,5 @@ const PuristTab = memo(PuristTabComponent, (previous, next) =>
   previous.tab === next.tab &&
   previous.active === next.active &&
   previous.group === next.group &&
-  previous.dragTarget === next.dragTarget &&
   previous.layoutKey === next.layoutKey
 )

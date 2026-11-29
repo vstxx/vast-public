@@ -13,7 +13,7 @@ export interface GuestDocumentStartRequest {
 export interface GuestDocumentStartResponse {
   spoofing: DocumentSpoofingConfig | null
   privacyScript: string
-  /** Camera, microphone, location or notifications still set to Ask for this site. */
-  undecidedPermissions: string[]
+  /** What navigator.permissions should report for each permission name Vast decides. */
+  permissionStates: Record<string, 'granted' | 'denied' | 'prompt'>
   documentRules: string[]
 }

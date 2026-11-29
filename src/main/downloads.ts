@@ -50,6 +50,7 @@ function normalizeDownload(item: ElectronDownloadItem, id: string, state: Downlo
     totalBytes: item.getTotalBytes(),
     state,
     paused: item.isPaused(),
+    canResume: state === 'interrupted' && typeof item.canResume === 'function' ? item.canResume() : undefined,
     dangerType:
       typeof (item as ElectronDownloadItem & { getDangerType?: () => string }).getDangerType === 'function'
         ? (item as ElectronDownloadItem & { getDangerType: () => string }).getDangerType()
@@ -288,8 +289,11 @@ export function initializeDownloads(getSettings: () => BrowserSettings): void {
 
 export async function listCurrentDownloads(): Promise<DownloadItem[]> {
   const stored = (await loadData()).downloads
+  // A transfer from an earlier run has no live partial state to continue:
+  // only "Download again" is offered for it.
   const items = new Map(stored.map((item) => [item.id, item.state === 'progressing'
-    ? { ...item, state: 'interrupted' as const, paused: false, bytesPerSecond: 0 } : item]))
+    ? { ...item, state: 'interrupted' as const, paused: false, bytesPerSecond: 0, canResume: false }
+    : item.canResume ? { ...item, canResume: false } : item]))
   for (const item of runtimeDownloads.values()) items.set(item.id, item)
   return [...items.values()].sort((a, b) => b.startedAt - a.startedAt).slice(0, 200)
 }
@@ -384,6 +388,14 @@ export function pauseDownload(id: string): void {
 
 export function resumeDownload(id: string): void {
   const item = activeDownload(id)
+  if (item.getState() === 'interrupted') {
+    // Chromium continues from the partial file only with a validated
+    // byte-range response; otherwise it starts over. It never appends data
+    // it could not match to the original response.
+    if (!item.canResume()) throw new Error('This download cannot continue. Download it again.')
+    item.resume()
+    return
+  }
   if (item.isPaused()) item.resume()
 }
 
@@ -395,7 +407,10 @@ export async function retryDownload(id: string): Promise<void> {
   if (typeof id !== 'string' || !id) throw new Error('Invalid download identifier.')
   const runtime = runtimeDownloads.get(id)
   const stored = runtime ?? (await loadData()).downloads.find((item) => item.id === id)
-  if (!stored || stored.state === 'completed' || activeDownloadItems.has(id)) throw new Error('Only interrupted or cancelled downloads can be retried.')
+  const live = activeDownloadItems.get(id)
+  if (!stored || stored.state === 'completed' || (live && live.getState() !== 'interrupted')) throw new Error('Only interrupted or cancelled downloads can be retried.')
+  // "Download again" starts a new transfer; a stalled partial one is dropped first.
+  if (live) live.cancel()
   let url: URL
   try {
     url = new URL(stored.url)

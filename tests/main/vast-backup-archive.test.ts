@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, truncate, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -8,8 +8,10 @@ import {
   createVastBackupArchive,
   extractVastBackupArchive,
   listZipEntries,
-  validateBackupManifest
+  validateBackupManifest,
+  type VastBackupManifest
 } from '../../src/main/vast-backup.ts'
+import { legacyVastBackup } from '../fixtures/vast-backup-v1.ts'
 
 function errno(code: string): Error & { code: string } {
   const error = new Error(`${code}: simulated locked file`)
@@ -114,8 +116,8 @@ test('legacy backup metadata verifies but is not restored', async () => {
       'data/password-vault.json': 'retired-vault-must-not-be-restored'
     }
     const archivePath = await createMinimalBackup(tempRoot, {
-      extraEntriesForTests: Object.entries(legacyEntries).map(([path, data]) => ({ path, data })),
-      manifestTransformForTests: (manifest) => {
+      extraEntries: Object.entries(legacyEntries).map(([path, data]) => ({ path, data })),
+      manifestTransform: (manifest) => {
         for (const [path, data] of Object.entries(legacyEntries)) {
           manifest.checksums[path] = {
             sha256: createHash('sha256').update(data).digest('hex'),
@@ -238,16 +240,7 @@ test('full Vast backup fails clearly when vast-data.json is locked', async () =>
 test('backup extraction rejects zip-slip entries', async () => {
   const tempRoot = await mkdtemp(join(tmpdir(), 'vast-backup-slip-'))
   try {
-    const archivePath = join(tempRoot, 'bad.vastbackup')
-    await writeFile(join(tempRoot, 'vast-data.json'), '{"schemaVersion":1,"tabs":[]}', 'utf8')
-    await createVastBackupArchive({
-      dataRoot: tempRoot,
-      destinationPath: archivePath,
-      appVersion: '1.0.9',
-      appId: 'app.vast.browser',
-      platform: 'win32',
-      extraEntriesForTests: [{ path: '../escape.txt', data: 'nope' }]
-    })
+    const archivePath = await createMinimalBackup(tempRoot, { extraEntries: [{ path: '../escape.txt', data: 'nope' }] })
 
     await assert.rejects(
       () => extractVastBackupArchive(archivePath, join(tempRoot, 'Extracted')),
@@ -258,43 +251,56 @@ test('backup extraction rejects zip-slip entries', async () => {
   }
 })
 
-async function createMinimalBackup(tempRoot: string, options: Parameters<typeof createVastBackupArchive>[0] extends infer T ? Partial<T> : never = {}): Promise<string> {
-  const dataRoot = join(tempRoot, 'Data')
+interface LegacyFixtureOptions {
+  extraEntries?: Array<{ path: string; data: string | Uint8Array }>
+  manifestTransform?: (manifest: VastBackupManifest) => void
+  archiveEntryOverrides?: Record<string, string | Uint8Array>
+  omitArchiveEntries?: string[]
+  withDescriptors?: boolean
+}
+
+async function createMinimalBackup(tempRoot: string, options: LegacyFixtureOptions = {}): Promise<string> {
   const archivePath = join(tempRoot, 'profile.vastbackup')
-  await mkdir(dataRoot, { recursive: true })
-  await writeFile(join(dataRoot, 'vast-data.json'), '{"schemaVersion":1,"tabs":[],"workspaces":[]}', 'utf8')
-  await createVastBackupArchive({
-    dataRoot,
-    destinationPath: archivePath,
-    appVersion: '1.0.9',
-    appId: 'app.vast.browser',
-    platform: 'win32',
-    ...options
-  })
+  const profile = '{"schemaVersion":1,"tabs":[],"workspaces":[]}'
+  const manifest: VastBackupManifest = {
+    product: 'Vast', appId: 'app.vast.browser', exportFormatVersion: 1, appVersion: '1.0.9',
+    platform: 'win32', createdAt: '2026-01-01T00:00:00.000Z', includedSections: ['Vast profile JSON'],
+    excludedSections: [], includedFileCount: 1, skippedFileCount: 0, skippedFiles: [],
+    vastDataIncluded: true, warnings: [],
+    checksums: { 'data/vast-data.json': { sha256: createHash('sha256').update(profile).digest('hex'), sizeBytes: Buffer.byteLength(profile) } }
+  }
+  options.manifestTransform?.(manifest)
+  const entries = [
+    { path: 'manifest.json', data: JSON.stringify(manifest) },
+    { path: 'README.md', data: 'Legacy Vast Backup\n' },
+    { path: 'data/vast-data.json', data: profile },
+    ...options.extraEntries ?? []
+  ].filter(({ path }) => !options.omitArchiveEntries?.includes(path))
+    .map((entry) => ({ ...entry, data: options.archiveEntryOverrides?.[entry.path] ?? entry.data }))
+  await writeFile(archivePath, legacyVastBackup(entries, options.withDescriptors))
   return archivePath
 }
 
-
 test('backup extraction verifies SHA-256, declared size, and expected files', async () => {
-  const cases: Array<{ name: string; options: Partial<Parameters<typeof createVastBackupArchive>[0]>; expected: RegExp }> = [
+  const cases: Array<{ name: string; options: LegacyFixtureOptions; expected: RegExp }> = [
     {
       name: 'modified data',
-      options: { archiveEntryOverridesForTests: { 'data/vast-data.json': '{"tampered":true}' } },
+      options: { archiveEntryOverrides: { 'data/vast-data.json': '{"tampered":true}' } },
       expected: /size mismatch|checksum mismatch/
     },
     {
       name: 'incorrect checksum',
-      options: { manifestTransformForTests: (manifest) => { manifest.checksums['data/vast-data.json'].sha256 = '0'.repeat(64) } },
+      options: { manifestTransform: (manifest) => { manifest.checksums['data/vast-data.json'].sha256 = '0'.repeat(64) } },
       expected: /checksum mismatch/
     },
     {
       name: 'missing checksum',
-      options: { manifestTransformForTests: (manifest) => { delete manifest.checksums['data/vast-data.json'] } },
+      options: { manifestTransform: (manifest) => { delete manifest.checksums['data/vast-data.json'] } },
       expected: /file count|required Vast data file/
     },
     {
       name: 'missing expected file',
-      options: { omitArchiveEntriesForTests: ['data/vast-data.json'] },
+      options: { omitArchiveEntries: ['data/vast-data.json'] },
       expected: /missing expected file/
     }
   ]
@@ -317,7 +323,7 @@ test('backup extraction rejects duplicate and unexpected archive entries', async
   ]) {
     const tempRoot = await mkdtemp(join(tmpdir(), 'vast-backup-extra-'))
     try {
-      const archivePath = await createMinimalBackup(tempRoot, { extraEntriesForTests: [extra] })
+      const archivePath = await createMinimalBackup(tempRoot, { extraEntries: [extra] })
       await assert.rejects(
         () => extractVastBackupArchive(archivePath, join(tempRoot, 'Extracted')),
         extra.path === 'data/vast-data.json' ? /Duplicate or empty/ : /Unexpected file/
@@ -353,7 +359,7 @@ test('backup parser accepts highly compressible GPU cache from legacy exports', 
   const tempRoot = await mkdtemp(join(tmpdir(), 'vast-backup-legacy-gpu-cache-'))
   try {
     const archivePath = await createMinimalBackup(tempRoot, {
-      extraEntriesForTests: [{ path: 'data/DawnWebGPUCache/data_3', data: Buffer.alloc(2 * 1024 * 1024) }]
+      extraEntries: [{ path: 'data/DawnWebGPUCache/data_3', data: Buffer.alloc(2 * 1024 * 1024) }]
     })
     const entries = await listZipEntries(archivePath)
     assert.equal(entries.includes('data/DawnWebGPUCache/data_3'), true)
@@ -370,7 +376,7 @@ test('backup parser accepts legacy exports that expand beyond the old 1 GiB limi
       path: `data/legacy-large-${index}.bin`,
       data: payload
     }))
-    const archivePath = await createMinimalBackup(tempRoot, { extraEntriesForTests: extraEntries })
+    const archivePath = await createMinimalBackup(tempRoot, { extraEntries: extraEntries })
     const archive = await readFile(archivePath)
     const eocdSignature = Buffer.from([0x50, 0x4b, 0x05, 0x06])
     const eocd = archive.lastIndexOf(eocdSignature)
@@ -412,6 +418,98 @@ test('interrupted activation preserves the previous destination', async () => {
       /simulated interruption/
     )
     assert.equal(await readFile(join(destination, 'sentinel.txt'), 'utf8'), 'keep-me')
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true })
+  }
+})
+
+test('streaming backup round-trips a highly compressible profile file', async () => {
+  const tempRoot = await mkdtemp(join(tmpdir(), 'vast-backup-compressible-'))
+  try {
+    const dataRoot = join(tempRoot, 'Data')
+    const destinationPath = join(tempRoot, 'profile.vastbackup')
+    const destination = join(tempRoot, 'Restored')
+    const large = Buffer.alloc(8 * 1024 * 1024)
+    await mkdir(dataRoot)
+    await writeFile(join(dataRoot, 'vast-data.json'), '{}')
+    await writeFile(join(dataRoot, 'state.bin'), large)
+    const progress: number[] = []
+    await createVastBackupArchive({
+      dataRoot, destinationPath, appVersion: '1.0.0', appId: 'app.vast.browser', platform: process.platform,
+      onProgress: ({ processedBytes, totalBytes }) => {
+        assert.equal(totalBytes, large.length + 2)
+        progress.push(processedBytes)
+      }
+    })
+    assert.equal(progress[0], 0)
+    assert.equal(progress.at(-1), large.length + 2)
+    assert.deepEqual(progress, [...progress].sort((a, b) => a - b))
+    assert.ok((await readFile(destinationPath)).length < large.length / 100)
+    await extractVastBackupArchive(destinationPath, destination)
+    assert.deepEqual(await readFile(join(destination, 'data', 'state.bin')), large)
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true })
+  }
+})
+
+test('restore accepts ZIP32 stored files with data descriptors', async () => {
+  const tempRoot = await mkdtemp(join(tmpdir(), 'vast-backup-zip-descriptors-'))
+  try {
+    const archive = await createMinimalBackup(tempRoot, { withDescriptors: true })
+    const destination = join(tempRoot, 'Restored')
+    await extractVastBackupArchive(archive, destination)
+    assert.deepEqual(JSON.parse(await readFile(join(destination, 'data', 'vast-data.json'), 'utf8')).tabs, [])
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true })
+  }
+})
+
+test('cancellation during streaming keeps existing output and removes staging', async () => {
+  const tempRoot = await mkdtemp(join(tmpdir(), 'vast-backup-cancel-'))
+  try {
+    const existingArchive = await createMinimalBackup(tempRoot)
+    const original = await readFile(existingArchive)
+    const destination = join(tempRoot, 'Existing')
+    const dataRoot = join(tempRoot, 'Data')
+    await mkdir(destination)
+    await mkdir(dataRoot)
+    await writeFile(join(destination, 'sentinel.txt'), 'keep me')
+    await writeFile(join(dataRoot, 'vast-data.json'), '{}')
+
+    const exportController = new AbortController()
+    await assert.rejects(() => createVastBackupArchive({
+      dataRoot, destinationPath: existingArchive, appVersion: '1.0.0', appId: 'app.vast.browser', platform: process.platform,
+      signal: exportController.signal,
+      onProgress: () => exportController.abort()
+    }), /cancelled/i)
+    assert.deepEqual(await readFile(existingArchive), original)
+
+    const importController = new AbortController()
+    await assert.rejects(() => extractVastBackupArchive(existingArchive, destination, {
+      signal: importController.signal,
+      onProgress: () => importController.abort()
+    }), /cancelled/i)
+    assert.equal(await readFile(join(destination, 'sentinel.txt'), 'utf8'), 'keep me')
+    assert.deepEqual((await readdir(tempRoot)).sort(), ['Data', 'Existing', 'profile.vastbackup'])
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true })
+  }
+})
+
+test('restore rejects unsafe Windows names and mismatched local headers before promotion', async () => {
+  const tempRoot = await mkdtemp(join(tmpdir(), 'vast-backup-headers-'))
+  try {
+    const destination = join(tempRoot, 'Restored')
+    for (const path of ['data/CON.txt', 'data/nested/name:stream', 'data/nested/child.']) {
+      const archive = await createMinimalBackup(tempRoot, { extraEntries: [{ path, data: '' }] })
+      await assert.rejects(() => extractVastBackupArchive(archive, destination), /Unsafe archive entry/)
+    }
+    const archive = await createMinimalBackup(tempRoot)
+    const bytes = await readFile(archive)
+    bytes[30] ^= 1
+    await writeFile(archive, bytes)
+    await assert.rejects(() => extractVastBackupArchive(archive, destination), /Invalid Vast backup local entry name/)
+    assert.deepEqual(await readdir(tempRoot), ['profile.vastbackup'])
   } finally {
     await rm(tempRoot, { recursive: true, force: true })
   }

@@ -31,7 +31,6 @@ function runReleaseCheck(overrides: Record<string, string | undefined>) {
       VAST_RELEASE_CHANNEL: 'stable',
       VAST_PRIVATE_BUILD: '0',
       VAST_UPDATE_ENABLED: '1',
-      VAST_OBFUSCATE: '1',
       VAST_RELAY_ENABLED: '1',
       VAST_RELAY_ENVIRONMENT: 'production',
       VAST_RELEASE_REPO: 'vstxx/vast-public',
@@ -56,11 +55,10 @@ test('public stable release requires the release artifact repository', () => {
   assert.match(result.stdout, /vstxx\/vast-public/i)
 })
 
-test('public stable release requires updater and obfuscation', () => {
-  const result = runReleaseCheck({ VAST_UPDATE_ENABLED: '0', VAST_OBFUSCATE: '0' })
+test('public stable release requires the updater', () => {
+  const result = runReleaseCheck({ VAST_UPDATE_ENABLED: '0' })
   assert.notEqual(result.status, 0)
   assert.match(result.stdout, /VAST_UPDATE_ENABLED=1/)
-  assert.match(result.stdout, /VAST_OBFUSCATE=1/)
 })
 
 test('public stable release requires Windows signing inputs', () => {

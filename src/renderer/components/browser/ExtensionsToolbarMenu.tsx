@@ -459,7 +459,7 @@ export function ExtensionsToolbarMenu({ open, onOpenChange }: ExtensionsToolbarM
           {shownAction && (() => {
             const actionExtension = shownAction.extension
             return (
-            <div ref={actionPresence.ref('context')} role="menu" aria-label={`Actions for ${actionExtension.name}`} className="extensions-toolbar-actions absolute right-2 z-20 max-h-[calc(100vh-5.5rem)] w-52 origin-top-right overflow-y-auto rounded-control border border-white/10 bg-[#111111] p-1.5" style={{ top: shownAction.top }}>
+            <div ref={actionPresence.ref('context')} role="menu" aria-label={`Actions for ${actionExtension.name}`} className="extensions-toolbar-actions absolute right-2 z-20 max-h-[calc(100vh-5.5rem)] w-52 origin-top-right overflow-y-auto vast-menu-surface border border-white/10 bg-[#111111]" style={{ top: shownAction.top }}>
               {actionExtension.ui.popup && actionExtension.enabled && <MenuAction label="Open extension" icon={Puzzle} onClick={() => { void openSurface(actionExtension, 'popup') }} />}
               {actionExtension.ui.options && actionExtension.enabled && <MenuAction label="Extension settings" icon={SlidersHorizontal} onClick={() => { void openSurface(actionExtension, 'options') }} />}
               <MenuAction label={actionExtension.enabled ? 'Disable extension' : 'Enable extension'} icon={Power} onClick={() => { void mutate(actionExtension, () => actionExtension.enabled ? window.vast.extensions.disable(actionExtension.id) : window.vast.extensions.enable(actionExtension.id)) }} />

@@ -1,5 +1,6 @@
 import { copyText } from '../../lib/clipboard'
-import { memo, useCallback, useEffect, useRef, useState } from 'react'
+import { sameTabHistory } from '../../../shared/tab-history'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { mouseNavigationActionForButton, shouldTriggerMouseNavigation } from '../../../shared/mouse-navigation'
 import type { GuestNavigationState, ID, PdfCaptureEvent, Tab, WorkspaceIdentitySettings } from '../../../shared/types'
 import { GuestNavigationUrlQueue, shouldAcceptWebviewNavigationEvent, webviewNavigationUrl } from '../../../shared/webview-navigation'
@@ -7,12 +8,15 @@ import { isLikelyCallUrl } from '../../../shared/call-protection'
 import { cleanTrackingUrl, hostMatchesList, siteDomain } from '../../../shared/url-cleaning'
 import { resolveWorkspaceIdentity } from '../../../shared/workspace-identity'
 import { useBrowserStore, type ContextMenuItem } from '../../store/browser-store'
-import { createPdfViewerUrl, displayUrl, isInternalUrl, isSafeLoadUrl, webOriginFor } from '../../lib/url'
+import { createPdfViewerUrl, displayUrl, getSearchEngine, isInternalUrl, isSafeLoadUrl, webOriginFor } from '../../lib/url'
+import { isLocalFileTabUrl, viewSourceUrlFor } from '../../../shared/local-files.ts'
+import { openLinkInPrivateWorkspace, runMediaElementAction, textFragmentLinkForSelection, type MediaElementAction } from '../../lib/page-context-actions'
 import { takePendingInitialNavigation } from '../../lib/pending-initial-navigation.ts'
 import { useBrowserRuntime } from '../../app/browser-runtime'
 import { getExtensionContributions } from '../../extensions/extension-runtime'
 import { contextMenuApplies } from '../../../shared/extension-native-contributions'
 import { completePendingExtensionCompatibilityTab, pendingExtensionCompatibilityTab } from '../../lib/extension-compatibility-tabs'
+import { noteUnloadIntent } from '../../lib/unload-intents'
 
 interface WebviewSurfaceProps {
   tab: Tab
@@ -26,6 +30,8 @@ interface WebviewSurfaceProps {
   setMediaActive: (tabId: ID, active: boolean) => void
   onFocused: (tabId: ID) => void
   puristSafeSpace: boolean
+  /** Keep painting while hidden: another tab is screen-sharing this one. */
+  keepPainted?: boolean
 }
 
 type MediaAwareWebviewTag = Electron.WebviewTag & {
@@ -72,14 +78,19 @@ function fallbackDownloadName(sourceUrl: string, suggestedFilename?: string, med
 
 
 
-function WebviewSurfaceComponent({ tab, visible, selected, isPrivate, identity, partition, identitySeed, register, setMediaActive, onFocused, puristSafeSpace }: WebviewSurfaceProps): JSX.Element {
+function WebviewSurfaceComponent({ tab, visible, selected, isPrivate, identity, partition, identitySeed, register, setMediaActive, onFocused, puristSafeSpace, keepPainted = false }: WebviewSurfaceProps): JSX.Element {
   const ref = useRef<Electron.WebviewTag | null>(null)
   const visibleRef = useRef(visible)
   const puristSafeSpaceRef = useRef(puristSafeSpace)
   const [puristSafeSpaceVisible, setPuristSafeSpaceVisible] = useState(false)
+  const [awaitingPagePaint, setAwaitingPagePaint] = useState(true)
   const initialUrlRef = useRef(tab.url)
   const pendingInitialNavigationRef = useRef(takePendingInitialNavigation(tab.id))
   const initialReplayPendingRef = useRef(false)
+  // Saved Back/Forward entries, used only when they lead to this tab's page.
+  const initialHistoryRef = useRef(
+    tab.history && tab.history.entries[tab.history.index]?.url === tab.url ? tab.history : undefined
+  )
   const mountWebview = useCallback((webview: Electron.WebviewTag | null): void => {
     ref.current = webview
     if (!webview) return
@@ -89,6 +100,27 @@ function WebviewSurfaceComponent({ tab, visible, selected, isPrivate, identity, 
     // native window-open support from its first navigation.
     webview.setAttribute('allowpopups', '')
     const navigation = pendingInitialNavigationRef.current
+    const savedHistory = initialHistoryRef.current
+    if (!navigation && savedHistory) {
+      // A restored tab: start blank, then rebuild Back/Forward around the
+      // saved page so it loads once, with its history (Chrome session restore).
+      webview.setAttribute('src', 'about:blank')
+      initialReplayPendingRef.current = true
+      const restoreOnDomReady = (): void => {
+        webview.removeEventListener('dom-ready', restoreOnDomReady)
+        const fallback = (): void => { void webview.loadURL(initialUrlRef.current).catch(() => undefined) }
+        let id: number
+        try {
+          id = webview.getWebContentsId()
+        } catch {
+          fallback()
+          return
+        }
+        void window.vast.browser.restoreHistory(id, savedHistory).then((result) => { if (!result.ok) fallback() }, fallback)
+      }
+      webview.addEventListener('dom-ready', restoreOnDomReady)
+      return
+    }
     if (!navigation) {
       webview.setAttribute('src', initialUrlRef.current)
       return
@@ -148,6 +180,55 @@ function WebviewSurfaceComponent({ tab, visible, selected, isPrivate, identity, 
   const openContextMenu = useBrowserStore((state) => state.openContextMenu)
   const runtime = useBrowserRuntime()
 
+  useLayoutEffect(() => {
+    const webview = ref.current
+    if (!webview) return
+
+    let committedFrame: [number, number] | undefined
+    let stagingBlank = false
+    let revealFrame = 0
+    const reveal = (): void => {
+      if (stagingBlank || revealFrame) return
+      revealFrame = requestAnimationFrame(() => {
+        revealFrame = 0
+        committedFrame = undefined
+        setAwaitingPagePaint(false)
+      })
+    }
+    const onNavigationStart = (event: Electron.DidStartNavigationEvent): void => {
+      if (!event.isMainFrame || event.isInPlace) return
+      cancelAnimationFrame(revealFrame)
+      revealFrame = 0
+      committedFrame = undefined
+      stagingBlank = event.url === 'about:blank' && initialReplayPendingRef.current
+    }
+    const onNavigationCommit = (event: Electron.DidFrameNavigateEvent): void => {
+      if (!event.isMainFrame || stagingBlank) return
+      committedFrame = [event.frameProcessId, event.frameRoutingId]
+      // Keep the previous page visible while the new document is still provisional.
+      setAwaitingPagePaint(true)
+    }
+    const onGuestReady = (event: Electron.IpcMessageEvent): void => {
+      if (event.channel !== 'vast:page-ready-to-show' || !committedFrame) return
+      if (event.frameId[0] === committedFrame[0] && event.frameId[1] === committedFrame[1]) reveal()
+    }
+
+    webview.addEventListener('did-start-navigation', onNavigationStart)
+    webview.addEventListener('did-frame-navigate', onNavigationCommit)
+    webview.addEventListener('ipc-message', onGuestReady)
+    // Cancellations, downloads, and empty documents can stop without painting.
+    webview.addEventListener('did-stop-loading', reveal)
+    webview.addEventListener('render-process-gone', reveal)
+    return () => {
+      cancelAnimationFrame(revealFrame)
+      webview.removeEventListener('did-start-navigation', onNavigationStart)
+      webview.removeEventListener('did-frame-navigate', onNavigationCommit)
+      webview.removeEventListener('ipc-message', onGuestReady)
+      webview.removeEventListener('did-stop-loading', reveal)
+      webview.removeEventListener('render-process-gone', reveal)
+    }
+  }, [])
+
   useEffect(() => {
     latestTabRef.current = tab
   }, [tab])
@@ -203,6 +284,7 @@ function WebviewSurfaceComponent({ tab, visible, selected, isPrivate, identity, 
     const loadRequestedUrl = (url: string): void => {
       try {
         if (webview.getURL() !== url) {
+          noteUnloadIntent(webview, () => void webview.loadURL(url).catch(() => undefined))
           void webview.loadURL(url).catch((error) => {
             console.warn('[webview] Failed to navigate:', error)
           })
@@ -292,7 +374,12 @@ function WebviewSurfaceComponent({ tab, visible, selected, isPrivate, identity, 
         return
       }
       if (state.webContentsId !== webContentsIdRef.current) return
-      updateTab(tab.id, { canGoBack: state.canGoBack, canGoForward: state.canGoForward })
+      // The blank placeholder before a replay or restore says nothing about the tab.
+      if (state.url === 'about:blank' && initialReplayPendingRef.current) return
+      const historyPatch = state.reason === 'navigate' || state.reason === 'stop'
+        ? (sameTabHistory(latestTabRef.current.history, state.history) ? {} : { history: state.history })
+        : {}
+      updateTab(tab.id, { canGoBack: state.canGoBack, canGoForward: state.canGoForward, security: state.security, ...historyPatch })
       if (state.reason === 'navigate') {
         const latestTab = latestTabRef.current
         addHistoryEntry({
@@ -464,7 +551,13 @@ function WebviewSurfaceComponent({ tab, visible, selected, isPrivate, identity, 
           pageURL?: string
           selectionText?: string
           isEditable?: boolean
-          editFlags?: { canUndo?: boolean; canRedo?: boolean; canCut?: boolean; canCopy?: boolean; canPaste?: boolean; canSelectAll?: boolean }
+          editFlags?: { canUndo?: boolean; canRedo?: boolean; canCut?: boolean; canCopy?: boolean; canPaste?: boolean; canSelectAll?: boolean; canEditRichly?: boolean }
+          linkText?: string
+          misspelledWord?: string
+          dictionarySuggestions?: string[]
+          inputFieldType?: string
+          formControlType?: string
+          mediaFlags?: { isPaused?: boolean; isMuted?: boolean; isLooping?: boolean; isControlsVisible?: boolean; canToggleControls?: boolean; canSave?: boolean; hasAudio?: boolean; canShowPictureInPicture?: boolean; inError?: boolean }
         }
       }).params
       const rect = webview.getBoundingClientRect()
@@ -482,8 +575,10 @@ function WebviewSurfaceComponent({ tab, visible, selected, isPrivate, identity, 
       const cleanPage = cleanTrackingUrl(latestTab.url, stripAffiliateParameters)
 
       const isImage = mediaType === 'image' && Boolean(sourceUrl)
-      const canOpenLink = Boolean(linkUrl && isSafeLoadUrl(linkUrl))
-      const canOpenSource = Boolean(sourceUrl && isSafeLoadUrl(sourceUrl))
+      // Only a local page's own links lead to local files, as in Chrome.
+      const pageIsLocal = isLocalFileTabUrl(latestTab.url)
+      const canOpenLink = Boolean(linkUrl && isSafeLoadUrl(linkUrl) && (pageIsLocal || !isLocalFileTabUrl(linkUrl)))
+      const canOpenSource = Boolean(sourceUrl && isSafeLoadUrl(sourceUrl) && (pageIsLocal || !isLocalFileTabUrl(sourceUrl)))
       const canSaveSource = Boolean(sourceUrl)
       const canCopyImage = isImage && hasImageContents
       // Kept current by the main process; no synchronous round trip on right-click.
@@ -525,6 +620,26 @@ function WebviewSurfaceComponent({ tab, visible, selected, isPrivate, identity, 
 
       const items: ContextMenuItem[] = []
 
+      const misspelled = params?.isEditable ? params.misspelledWord?.trim() : undefined
+      if (misspelled) {
+        const suggestions = (params?.dictionarySuggestions ?? []).filter((item) => typeof item === 'string' && item.trim()).slice(0, 5)
+        for (const suggestion of suggestions) {
+          items.push({ id: `spell-${suggestion}`, label: suggestion, action: () => { webview.focus(); webview.replaceMisspelling(suggestion) } })
+        }
+        if (suggestions.length === 0) items.push({ id: 'spell-none', label: 'No spelling suggestions', disabled: true })
+        items.push({
+          id: 'spell-add',
+          label: 'Add to dictionary',
+          action: async () => {
+            const result = await window.vast.browser.addToDictionary(webview.getWebContentsId(), misspelled)
+            if (!result.ok) throw new Error(result.error || 'Could not add this word.')
+          }
+        })
+        pushContextSeparator(items, 'spelling-separator')
+      }
+
+      // Password fields never offer copy or cut, as in Chrome.
+      const passwordField = params?.inputFieldType === 'password' || params?.formControlType === 'input-password'
       if (params?.isEditable) {
         for (const [id, label, enabled] of [
           ['undo', 'Undo', params.editFlags?.canUndo],
@@ -534,7 +649,11 @@ function WebviewSurfaceComponent({ tab, visible, selected, isPrivate, identity, 
           ['paste', 'Paste', params.editFlags?.canPaste],
           ['selectAll', 'Select all', params.editFlags?.canSelectAll]
         ] as const) {
+          if (passwordField && (id === 'cut' || id === 'copy')) continue
           items.push({ id: `edit-${id}`, label, disabled: enabled === false, action: () => { webview.focus(); webview[id]() } })
+          if (id === 'paste' && params.editFlags?.canEditRichly) {
+            items.push({ id: 'edit-paste-plain', label: 'Paste as plain text', shortcut: 'Ctrl/Cmd+Shift+V', disabled: enabled === false, action: () => { webview.focus(); webview.pasteAndMatchStyle() } })
+          }
         }
         pushContextSeparator(items, 'edit-separator')
       }
@@ -553,12 +672,45 @@ function WebviewSurfaceComponent({ tab, visible, selected, isPrivate, identity, 
               }
             : undefined
         )
+        if (canOpenLink && !isLocalFileTabUrl(linkUrl)) {
+          pushContextItem(items, {
+            id: 'open-link-window',
+            label: 'Open link in new window',
+            action: async () => {
+              const result = await window.vast.browser.detachTab({ url: linkUrl, title: linkUrl, sourceWorkspaceId: latestTab.workspaceId })
+              if (!result.ok) throw new Error(result.error || 'Could not open a new window.')
+            }
+          })
+          if (!isPrivate) {
+            pushContextItem(items, {
+              id: 'open-link-private',
+              label: 'Open link in private workspace',
+              action: () => openLinkInPrivateWorkspace(linkUrl)
+            })
+          }
+          pushContextItem(items, {
+            id: 'save-link',
+            label: 'Save link as…',
+            action: async () => {
+              const result = await window.vast.browser.downloadUrl(webview.getWebContentsId(), linkUrl)
+              if (!result.ok) throw new Error(result.error || 'Could not save this link.')
+            }
+          })
+        }
         pushContextItem(items, {
           id: 'copy-link',
           label: 'Copy link address',
           detail: canOpenLink ? undefined : displayUrl(linkUrl),
           action: () => copyText(linkUrl)
         })
+        const linkText = params?.linkText?.trim()
+        if (linkText && linkText !== linkUrl && !isImage) {
+          pushContextItem(items, {
+            id: 'copy-link-text',
+            label: 'Copy link text',
+            action: () => copyText(linkText)
+          })
+        }
         if (cleanLink?.changed) {
           pushContextItem(items, {
             id: 'copy-clean-link',
@@ -611,6 +763,26 @@ function WebviewSurfaceComponent({ tab, visible, selected, isPrivate, identity, 
             action: saveSourceToFiles
           })
         }
+        const mediaFlags = params?.mediaFlags
+        if ((mediaType === 'video' || mediaType === 'audio') && mediaFlags && !mediaFlags.inError) {
+          const mediaAction = (action: MediaElementAction): Promise<void> => runMediaElementAction(webview, params?.x ?? 0, params?.y ?? 0, action)
+          pushContextItem(items, { id: 'media-play', label: mediaFlags.isPaused ? 'Play' : 'Pause', action: () => mediaAction(mediaFlags.isPaused ? 'play' : 'pause') })
+          if (mediaFlags.hasAudio !== false) pushContextItem(items, { id: 'media-mute', label: mediaFlags.isMuted ? 'Unmute' : 'Mute', action: () => mediaAction(mediaFlags.isMuted ? 'unmute' : 'mute') })
+          pushContextItem(items, { id: 'media-loop', label: mediaFlags.isLooping ? 'Stop looping' : 'Loop', action: () => mediaAction(mediaFlags.isLooping ? 'unloop' : 'loop') })
+          if (mediaFlags.canToggleControls) pushContextItem(items, { id: 'media-controls', label: mediaFlags.isControlsVisible ? 'Hide controls' : 'Show controls', action: () => mediaAction(mediaFlags.isControlsVisible ? 'hide-controls' : 'show-controls') })
+          if (mediaType === 'video' && mediaFlags.canShowPictureInPicture) pushContextItem(items, { id: 'media-pip', label: 'Picture in picture', action: () => mediaAction('picture-in-picture') })
+          // Streams and DRM have no single file to save; Chromium says which can be.
+          if (mediaFlags.canSave && /^https?:/i.test(sourceUrl)) {
+            pushContextItem(items, { id: 'media-save', label: `Save ${sourceKindLabel} as…`, detail: sourceDetail, action: saveSourceToFiles })
+          }
+        }
+        if (/^https?:/i.test(sourceUrl)) {
+          pushContextItem(items, {
+            id: 'copy-source-address',
+            label: `Copy ${sourceKindLabel} address`,
+            action: () => copyText(sourceUrl)
+          })
+        }
         if (canOpenSource) {
           pushContextItem(items, {
             id: 'open-source',
@@ -630,6 +802,26 @@ function WebviewSurfaceComponent({ tab, visible, selected, isPrivate, identity, 
           label: 'Copy selection',
           action: () => copyText(selectionText)
         })
+        if (!params?.isEditable) {
+          const engine = getSearchEngine(useBrowserStore.getState().settings.defaultSearchEngine)
+          const shortSelection = selectionText.length > 40 ? `${selectionText.slice(0, 40).trimEnd()}…` : selectionText
+          pushContextItem(items, {
+            id: 'search-selection',
+            label: `Search ${engine.name} for “${shortSelection.replace(/\s+/g, ' ')}”`,
+            action: () => runtime.openUrlInNewTab(engine.searchUrl.replace('%s', encodeURIComponent(selectionText.slice(0, 2_000))))
+          })
+          if (/^https?:/i.test(latestTab.url)) {
+            pushContextItem(items, {
+              id: 'copy-link-to-highlight',
+              label: 'Copy link to highlight',
+              action: async () => {
+                const link = await textFragmentLinkForSelection(webview, latestTab.url)
+                if (!link) throw new Error('Vast could not make a link to this text.')
+                await copyText(link)
+              }
+            })
+          }
+        }
       }
 
       pushContextSeparator(items, 'navigation-separator')
@@ -639,7 +831,10 @@ function WebviewSurfaceComponent({ tab, visible, selected, isPrivate, identity, 
           ? {
               id: 'back',
               label: 'Back',
-              action: () => webview.goBack()
+              action: () => {
+                noteUnloadIntent(webview, () => webview.goBack())
+                webview.goBack()
+              }
             }
           : undefined
       )
@@ -649,7 +844,10 @@ function WebviewSurfaceComponent({ tab, visible, selected, isPrivate, identity, 
           ? {
               id: 'forward',
               label: 'Forward',
-              action: () => webview.goForward()
+              action: () => {
+                noteUnloadIntent(webview, () => webview.goForward())
+                webview.goForward()
+              }
             }
           : undefined
       )
@@ -657,7 +855,10 @@ function WebviewSurfaceComponent({ tab, visible, selected, isPrivate, identity, 
         id: 'reload',
         label: 'Reload',
         shortcut: 'Ctrl/Cmd+R',
-        action: () => webview.reload()
+        action: () => {
+          noteUnloadIntent(webview, () => webview.reload())
+          webview.reload()
+        }
       })
       pushContextItem(items, {
         id: 'find',
@@ -712,12 +913,28 @@ function WebviewSurfaceComponent({ tab, visible, selected, isPrivate, identity, 
       }
 
       pushContextSeparator(items, 'secondary-actions-separator')
+      if (/^https?:/i.test(latestTab.url) || isLocalFileTabUrl(latestTab.url)) {
+        pushContextItem(items, {
+          id: 'save-page',
+          label: 'Save page as…',
+          shortcut: 'Ctrl/Cmd+S',
+          action: runtime.savePage
+        })
+      }
       pushContextItem(items, {
         id: 'print',
         label: 'Print page',
         shortcut: 'Ctrl/Cmd+P',
         action: runtime.printActive
       })
+      if (viewSourceUrlFor(latestTab.url)) {
+        pushContextItem(items, {
+          id: 'view-source',
+          label: 'View page source',
+          shortcut: 'Ctrl/Cmd+U',
+          action: runtime.viewSource
+        })
+      }
 
       pushContextSeparator(items, 'advanced-separator')
       pushContextItem(items, {
@@ -987,8 +1204,9 @@ function WebviewSurfaceComponent({ tab, visible, selected, isPrivate, identity, 
   return (
     <div
       className={`browser-webview-frame ${puristSafeSpace && puristSafeSpaceVisible ? 'is-purist-safe-space-visible' : ''}`}
+      data-awaiting-page-paint={awaitingPagePaint || undefined}
       style={{
-        display: visible ? 'grid' : 'none',
+        display: visible || keepPainted ? 'grid' : 'none',
         width: '100%',
         height: '100%'
       }}
@@ -996,6 +1214,7 @@ function WebviewSurfaceComponent({ tab, visible, selected, isPrivate, identity, 
       <div className="purist-scroll-safe-space" aria-hidden="true" />
       <webview
         ref={mountWebview}
+        data-tab-id={tab.id}
         preload={window.vast.app.guestPreloadUrl}
         partition={partition}
         webpreferences="transparent=no"

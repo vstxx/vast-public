@@ -8,6 +8,8 @@ test('local alpha package version is isolated from the public source version', (
   assert.equal(packagedVersion('0.5.5', env), '0.6.0')
   assert.equal(packagedVersion('0.5.5', { ...env, VAST_LOCAL_ALPHA_VERSION: '0.6.0-alpha.2' }), '0.6.0-alpha.2')
   assert.throws(() => packagedVersion('0.5.5', { ...env, VAST_PRIVATE_BUILD: '0' }), /private/i)
+  assert.equal(packagedVersion('0.5.5', { ...env, VAST_RELEASE_CHANNEL: 'dev' }), '0.6.0')
+  assert.throws(() => packagedVersion('0.5.5', { ...env, VAST_RELEASE_CHANNEL: 'beta' }), /private alpha or dev/i)
   assert.throws(() => packagedVersion('0.5.5', { ...env, VAST_UPDATE_ENABLED: '1' }), /network updater/i)
   assert.throws(() => packagedVersion('0.5.5', { ...env, VAST_LOCAL_ALPHA_VERSION: '0.6.0-beta.1' }), /alpha version/i)
   // A private build can never claim the current or an older public version.

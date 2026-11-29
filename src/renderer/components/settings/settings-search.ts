@@ -62,6 +62,7 @@ const groups: Record<SettingsSearchSectionId, readonly SearchDefinition[]> = {
   ],
   Advanced: [
     ['Advanced', 'power user zaawansowane'],
+    ['Check spelling', 'spellcheck spell checker dictionary language misspelled sprawdzanie pisowni slownik'],
     ['Compact sidebar', 'ui density vertical tabs tight spacing kompaktowy pasek boczny'],
     ['Memory target (best effort)', 'ram limit memory pressure memory target limit pamieci pamięci'],
     ['Hibernate after minutes', 'sleep inactive tabs timeout uspij karty hibernacja'],
@@ -157,7 +158,11 @@ const groups: Record<SettingsSearchSectionId, readonly SearchDefinition[]> = {
   ],
   Security: [
     ['Security', 'protection safety bezpieczenstwo'],
+    ['Offer to save passwords', 'password manager save logins credentials hasla zapisz'],
+    ['Show saved passwords under login fields', 'autofill fill login username password autouzupelnianie hasla'],
+    ['Passwords', 'password manager saved logins import export csv hasla menedzer'],
     ['HTTPS-only mode', 'secure connections force https tylko https'],
+    ['Secure DNS', 'dns over https doh cloudflare google quad9 resolver encrypted dns bezpieczny dns'],
     ['External link confirmation', 'open other apps protocol warning potwierdz linki zewnetrzne'],
     ['Dangerous download warnings', 'malware executable download alert ostrzezenia pobierania'],
     ['Reset security settings', 'restore protection defaults resetuj bezpieczenstwo'],
@@ -175,6 +180,9 @@ const groups: Record<SettingsSearchSectionId, readonly SearchDefinition[]> = {
     ['Notifications', 'push alerts permission powiadomienia uprawnienie'],
     ['Clipboard', 'copy paste permission schowek uprawnienie'],
     ['Fullscreen', 'full screen permission pelny ekran uprawnienie'],
+    ['Mouse pointer lock', 'pointer lock mouse capture cursor games remote desktop kursor mysz blokada uprawnienie'],
+    ['Keyboard lock', 'keyboard capture system keys alt tab windows key remote desktop klawiatura blokada uprawnienie'],
+    ['Window management', 'multi monitor multiple displays screens second screen placement wiele monitorow ekrany uprawnienie'],
     ['Per-site permissions', 'website exceptions origin overrides uprawnienia witryn'],
     ['Revoke', 'remove site permission cofnij uprawnienie']
   ],

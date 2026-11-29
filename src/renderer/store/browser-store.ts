@@ -29,13 +29,15 @@ import { createId } from '../lib/id'
 import { displayUrl, getSearchEngine, isInternalUrl, matchesInternalUrl, titleFromUrl, webOriginFor } from '../lib/url'
 import { isInactiveTabUnloadCandidate, restoredTabLifecycle } from './tab-lifecycle'
 import { cleanTrackingUrl } from '../../shared/url-cleaning'
-import { DEFAULT_WORKSPACE_IDENTITY } from '../../shared/workspace-identity'
+import { DEFAULT_WORKSPACE_IDENTITY, resolveWorkspaceIdentity } from '../../shared/workspace-identity'
 import { routeTopLevelNavigationUrl, sanitizeRestoredTopLevelUrl } from '../../shared/top-level-navigation-policy'
 import { shouldRestoreTabsOnStartup } from '../../shared/startup-recovery'
 import { findOwnTabBookmark } from '../../shared/bookmark-identity'
 import { applyOnboardingStart } from './onboarding-hydration'
 import { ONBOARDING_STATE_REVISION } from '../../shared/onboarding'
 import { mergeRestoredHistory } from '../lib/history-deletion'
+import { isPrivateTab, privateWorkspaceIds } from './persisted-change'
+import { appendSessionSnapshot } from '../../shared/session-snapshot-list'
 
 type SettingsPatch = Omit<Partial<BrowserSettings>, 'appearance' | 'advanced' | 'privacy' | 'spoofing' | 'security' | 'network' | 'labs' | 'newTab' | 'sidePanel' | 'extensionMenu' | 'commandPalette' | 'keyboardShortcuts'> & {
   appearance?: Partial<BrowserSettings['appearance']>
@@ -109,10 +111,12 @@ interface BrowserState extends PersistedData {
   updateTabLifecycles: (updates: Array<{ id: ID; lifecycle: Tab['lifecycle'] }>) => void
   unloadInactiveTabs: (lifecycle?: Exclude<Tab['lifecycle'], 'active'>) => number
   navigateTab: (tabId: ID, url: string, title?: string) => void
-  closeTab: (tabId: ID) => void
+  /** skipUnload: the page's beforeunload already ran (or must not). */
+  closeTab: (tabId: ID, options?: { skipUnload?: boolean }) => void
   duplicateTab: (tabId: ID) => void
   reopenClosedTab: () => void
-  moveTab: (draggedId: ID, targetId: ID) => void
+  /** Places the dragged tab directly before or after the target tab. */
+  moveTab: (draggedId: ID, targetId: ID, placement: 'before' | 'after') => void
   moveTabToGroup: (tabId: ID, groupId?: ID) => void
   togglePinnedTab: (tabId: ID) => void
   /** With replacesUrl, rewrites that entry in place (a replaced session-history entry) instead of adding a visit. */
@@ -210,10 +214,6 @@ function currentWorkspace(state: BrowserState): Workspace | undefined {
   return state.workspaces.find((workspace) => workspace.id === state.activeWorkspaceId)
 }
 
-function privateWorkspaceIds(state: BrowserState): Set<ID> {
-  return new Set(state.workspaces.filter((workspace) => workspace.isPrivate).map((workspace) => workspace.id))
-}
-
 function defaultNewTabUrl(settings: BrowserSettings): string {
   if (settings.startupBehavior === 'home') {
     return getSearchEngine(settings.defaultSearchEngine).homeUrl
@@ -261,6 +261,9 @@ function normalizeTab(tab: Tab): Tab {
     lifecycle: tab.lifecycle ?? 'sleeping',
     progress: 0,
     error: undefined,
+    // Only a live commit says a page is secure; a restored tab has none yet.
+    security: undefined,
+    capture: undefined,
     canGoBack: Boolean(tab.canGoBack),
     canGoForward: Boolean(tab.canGoForward),
     zoom: tab.zoom || 1
@@ -330,29 +333,6 @@ function buildSessionSnapshot(
   }
 }
 
-function sessionSnapshotSignature(snapshot: SessionSnapshot): string {
-  return [
-    snapshot.workspaceId ?? 'workspace',
-    snapshot.activeUrl ?? '',
-    ...(snapshot.tabs ?? []).map((tab) => `${tab.url}|${tab.pinned ? 1 : 0}|${tab.groupName ?? ''}`)
-  ].join('::')
-}
-
-function appendSessionSnapshot(current: SessionSnapshot[], snapshot: SessionSnapshot | null): SessionSnapshot[] {
-  if (!snapshot) return current
-  const latest = current[0]
-  if (
-    latest &&
-    latest.workspaceId === snapshot.workspaceId &&
-    latest.trigger === snapshot.trigger &&
-    snapshot.createdAt - latest.createdAt < 3 * 60_000 &&
-    sessionSnapshotSignature(latest) === sessionSnapshotSignature(snapshot)
-  ) {
-    return current
-  }
-  return [snapshot, ...current].slice(0, 80)
-}
-
 function fakeHistoryEntry(seedIndex: number, workspaceId: ID | undefined, now: number, offset = 0): HistoryEntry {
   const seed = FAKE_HISTORY_SEEDS[seedIndex % FAKE_HISTORY_SEEDS.length]
   return {
@@ -387,8 +367,42 @@ function upsertFakeHistory(history: HistoryEntry[], workspaceId: ID | undefined)
   return [nextEntry, ...history.filter((item) => item.url !== next.url)].slice(0, 1000)
 }
 
+const persistedTabCache = new WeakMap<Tab, Tab>()
+
+function persistedTab(tab: Tab): Tab {
+  const cached = persistedTabCache.get(tab)
+  if (cached) return cached
+  const normalized = normalizeTab(tab)
+  persistedTabCache.set(tab, normalized)
+  return normalized
+}
+
+function memoizeProjection<T, Scope>(project: (source: T[], scope: Scope) => T[]): (source: T[], scope: Scope) => T[] {
+  let previousSource: T[] | undefined
+  let previousScope: Scope
+  let previousResult: T[]
+  return (source, scope) => {
+    if (previousSource !== source || previousScope !== scope) {
+      previousResult = project(source, scope)
+      previousSource = source
+      previousScope = scope
+    }
+    return previousResult
+  }
+}
+
+const persistedTabs = memoizeProjection((tabs: Tab[], privateIds: ReadonlySet<ID>) =>
+  tabs.filter((tab) => !isPrivateTab(tab, privateIds)).map(persistedTab))
+const persistedRecentlyClosed = memoizeProjection((tabs: RecentlyClosedTab[], privateIds: ReadonlySet<ID>) =>
+  privateIds.size ? tabs.filter((tab) => !privateIds.has(tab.workspaceId)) : tabs)
+const persistedHistory = memoizeProjection((history: HistoryEntry[], privateIds: ReadonlySet<ID>) =>
+  (privateIds.size ? history.filter((entry) => !entry.workspaceId || !privateIds.has(entry.workspaceId)) : history).slice(0, 1000))
+const persistedSessions = memoizeProjection((snapshots: SessionSnapshot[], privateIds: ReadonlySet<ID>) =>
+  (privateIds.size ? snapshots.filter((entry) => !entry.workspaceId || !privateIds.has(entry.workspaceId)) : snapshots).slice(0, 80))
+const persistedPrefix = <T>(items: T[], limit: number): T[] => items.length > limit ? items.slice(0, limit) : items
+
 function withoutVolatileState(state: BrowserState): PersistedData {
-  const isolatedWorkspaceIds = privateWorkspaceIds(state)
+  const isolatedWorkspaceIds = privateWorkspaceIds(state.workspaces)
   return {
     schemaVersion: state.schemaVersion,
     activeWorkspaceId: state.activeWorkspaceId,
@@ -399,25 +413,37 @@ function withoutVolatileState(state: BrowserState): PersistedData {
     splitView: state.splitView,
     workspaces: state.workspaces,
     tabGroups: state.tabGroups,
-    tabs: state.tabs.filter((tab) => !isolatedWorkspaceIds.has(tab.workspaceId)).map(normalizeTab),
-    recentlyClosedTabs: state.recentlyClosedTabs.filter((tab) => !isolatedWorkspaceIds.has(tab.workspaceId)),
+    tabs: persistedTabs(state.tabs, isolatedWorkspaceIds),
+    recentlyClosedTabs: persistedRecentlyClosed(state.recentlyClosedTabs, isolatedWorkspaceIds),
     bookmarks: state.bookmarks,
     bookmarkFolders: state.bookmarkFolders,
-    history: state.history.filter((entry) => !entry.workspaceId || !isolatedWorkspaceIds.has(entry.workspaceId)).slice(0, 1000),
-    downloads: state.downloads.slice(0, 200),
+    history: persistedHistory(state.history, isolatedWorkspaceIds),
+    downloads: persistedPrefix(state.downloads, 200),
     notes: state.notes,
     readingList: state.readingList,
     macros: state.macros,
-    macroLogs: state.macroLogs.slice(0, 200),
-    sessionSnapshots: state.sessionSnapshots.filter((snapshot) => !snapshot.workspaceId || !isolatedWorkspaceIds.has(snapshot.workspaceId)).slice(0, 80),
+    macroLogs: persistedPrefix(state.macroLogs, 200),
+    sessionSnapshots: persistedSessions(state.sessionSnapshots, isolatedWorkspaceIds),
     quickLinks: state.quickLinks,
-    siteMemory: state.siteMemory.slice(0, 250),
+    siteMemory: persistedPrefix(state.siteMemory, 250),
     todos: state.todos,
-    recentCommandIds: state.recentCommandIds.slice(0, 12),
+    recentCommandIds: persistedPrefix(state.recentCommandIds, 12),
     settings: state.settings,
     onboarding: state.onboarding,
     importState: state.importState
   }
+}
+
+/**
+ * Set by the browser stage: for a tab with a live page, returns a promise that
+ * runs the page's beforeunload and resolves true when the tab may close.
+ * Undefined (no guard, or no live page) closes at once.
+ */
+type TabCloseGuard = (tabId: ID) => Promise<boolean> | undefined
+let tabCloseGuard: TabCloseGuard | undefined
+const tabsClosingThroughGuard = new Set<ID>()
+export function setTabCloseGuard(guard: TabCloseGuard | undefined): void {
+  tabCloseGuard = guard
 }
 
 export const useBrowserStore = create<BrowserState>((set, get) => ({
@@ -440,7 +466,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
     // with completed: true, so only genuinely fresh (or interrupted)
     // first runs take this path.
     const onboardingPending = !data.onboarding?.completed
-    const isolatedWorkspaceIds = new Set(data.workspaces.filter((workspace) => workspace.isPrivate).map((workspace) => workspace.id))
+    const isolatedWorkspaceIds = privateWorkspaceIds(data.workspaces)
     const activeWorkspace = data.workspaces.find((workspace) => workspace.id === data.activeWorkspaceId)
     const priorityTabIds = new Set([
       activeWorkspace?.activeTabId,
@@ -449,7 +475,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
     ].filter((id): id is string => Boolean(id)))
     let restoredTabs = shouldRestore
       ? data.tabs
-          .filter((tab) => !isolatedWorkspaceIds.has(tab.workspaceId))
+          .filter((tab) => !isPrivateTab(tab, isolatedWorkspaceIds))
           .map((tab) => normalizeRestoredTab(tab, priorityTabIds.has(tab.id)))
       : []
     restoredTabs = applyOnboardingStart(restoredTabs, {
@@ -651,6 +677,11 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
     if (state.workspaces.length <= 1) return
     const nextWorkspace = state.workspaces.find((workspace) => workspace.id !== workspaceId)
     if (!nextWorkspace) return
+    const deleted = state.workspaces.find((workspace) => workspace.id === workspaceId)
+    if (deleted && resolveWorkspaceIdentity(deleted).sessionMode === 'ephemeral') {
+      // Its tabs unmount first; then the in-memory session's state ends.
+      setTimeout(() => void window.vast.privacy.endPrivateWorkspace(workspaceId), 0)
+    }
     set((current) => ({
       activeWorkspaceId: current.activeWorkspaceId === workspaceId ? nextWorkspace.id : current.activeWorkspaceId,
       splitView: current.activeWorkspaceId === workspaceId || (
@@ -877,10 +908,27 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
     })
   },
 
-  closeTab: (tabId) => {
+  closeTab: (tabId, options) => {
     const state = get()
     const tab = state.tabs.find((item) => item.id === tabId)
     if (!tab) return
+    // A live page runs its beforeunload first ("Leave site?"); the tab closes
+    // only if the page has nothing to ask or the person chose Leave.
+    if (!options?.skipUnload) {
+      if (tabsClosingThroughGuard.has(tabId)) return
+      const pending = tabCloseGuard?.(tabId)
+      if (pending) {
+        tabsClosingThroughGuard.add(tabId)
+        void pending.then((proceed) => {
+          tabsClosingThroughGuard.delete(tabId)
+          if (proceed) get().closeTab(tabId, { skipUnload: true })
+        }, () => {
+          tabsClosingThroughGuard.delete(tabId)
+          get().closeTab(tabId, { skipUnload: true })
+        })
+        return
+      }
+    }
     // Closing onboarding dismisses it; it is never forced on the next launch.
     if (!state.onboarding?.completed && matchesInternalUrl(tab.url, INTERNAL_ONBOARDING_URL)) {
       set({ onboarding: { completed: true, revision: ONBOARDING_STATE_REVISION } })
@@ -949,15 +997,18 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
     })
   },
 
-  moveTab: (draggedId, targetId) => {
+  moveTab: (draggedId, targetId, placement) => {
     if (draggedId === targetId) return
     const state = get()
     const draggedIndex = state.tabs.findIndex((tab) => tab.id === draggedId)
-    const targetIndex = state.tabs.findIndex((tab) => tab.id === targetId)
-    if (draggedIndex < 0 || targetIndex < 0) return
+    if (draggedIndex < 0 || !state.tabs.some((tab) => tab.id === targetId)) return
     const next = [...state.tabs]
     const [dragged] = next.splice(draggedIndex, 1)
-    next.splice(targetIndex, 0, dragged)
+    const targetIndex = next.findIndex((tab) => tab.id === targetId)
+    const insertAt = placement === 'after' ? targetIndex + 1 : targetIndex
+    // Already in that slot: no store change, so no strip motion or save.
+    if (insertAt === draggedIndex) return
+    next.splice(insertAt, 0, dragged)
     set({ tabs: next })
   },
 
@@ -1411,12 +1462,11 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
           cookieExceptions: state.settings.privacy.cookieExceptions.filter((entry) => entry !== hostname && entry !== origin),
           clearSiteDataOnClose: state.settings.privacy.clearSiteDataOnClose.filter((entry) => entry !== hostname && entry !== origin)
         },
-        security: {
-          ...state.settings.security,
-          sitePermissions: state.settings.security.sitePermissions.filter((permission) => permission.origin !== origin)
-        }
       }
     }))
+    // Site permissions are main-owned; reset them in every workspace scope.
+    const scopes = new Set(get().settings.security.sitePermissions.filter((permission) => permission.origin === origin).map((permission) => permission.workspaceId))
+    for (const workspaceId of scopes) void window.vast.privacy.changeSitePermission({ origin, workspaceId })
   },
 
   updateSettings: (patch) => {

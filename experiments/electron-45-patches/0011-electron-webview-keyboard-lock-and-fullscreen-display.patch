@@ -1,0 +1,69 @@
+Subject: Keyboard Lock for <webview> tabs; report the display asked for by requestFullscreen({screen})
+Bug: Vast tabs could not use navigator.keyboard.lock() (Remote Desktop, cloud gaming)
+
+Chromium refuses Keyboard Lock for inner WebContents unless the embedder opts
+in through WebContentsDelegate::AllowKeyboardLockForInnerContents(). Electron's
+<webview> guests are the top-level browsing context of their page (a browser
+tab in Vast), so opt them in. The request still goes through the session's
+permission handler as 'keyboardLock', and the lock only applies while the
+guest is focused and in HTML fullscreen (see 0012 for the system key hook).
+
+Electron also ignores FullscreenOptions::display_id. Emit
+'html-fullscreen-display' with the display id before entering fullscreen so
+the app can move the window to the display the page asked for (Blink only
+sends one when the Window Management permission is granted).
+diff --git a/shell/browser/api/electron_api_web_contents.cc b/shell/browser/api/electron_api_web_contents.cc
+index 65b5e51..6410c78 100644
+--- a/shell/browser/api/electron_api_web_contents.cc
++++ b/shell/browser/api/electron_api_web_contents.cc
+@@ -190,6 +190,7 @@
+ #include "third_party/blink/public/mojom/renderer_preferences.mojom.h"
+ #include "ui/accessibility/platform/ax_platform.h"
+ #include "ui/base/cursor/cursor.h"
++#include "ui/display/types/display_constants.h"
+ #include "ui/base/cursor/mojom/cursor_type.mojom-shared.h"
+ #include "ui/base/mojom/menu_source_type.mojom.h"
+ #include "ui/events/base_event_utils.h"
+@@ -1983,6 +1984,13 @@ void WebContents::OnEnterFullscreenModeForTab(
+   exclusive_access_manager_.fullscreen_controller()->EnterFullscreenModeForTab(
+       requesting_frame, FullscreenTabParams{options.display_id});
+ 
++  // Element.requestFullscreen({screen}) names a display (Blink only sends one
++  // when the Window Management permission is granted). Electron does not move
++  // windows between displays itself, so tell the app first; it can move the
++  // window there before the window enters fullscreen.
++  if (options.display_id != display::kInvalidDisplayId)
++    Emit("html-fullscreen-display", static_cast<double>(options.display_id));
++
+   SetHtmlApiFullscreen(true);
+ 
+   if (native_fullscreen_) {
+@@ -2219,6 +2227,15 @@ void WebContents::CancelKeyboardLockRequest(
+       ->CancelKeyboardLockRequest(web_contents);
+ }
+ 
++bool WebContents::AllowKeyboardLockForInnerContents(
++    content::WebContents* web_contents) {
++  // A <webview> guest is a top-level browsing context for its page (a browser
++  // tab in an app such as Vast), so it may ask for Keyboard Lock. The request
++  // still goes through the session's permission handler, and the lock only
++  // takes effect while the guest is focused and in HTML fullscreen.
++  return type_ == Type::kWebView && web_contents == this->web_contents();
++}
++
+ bool WebContents::CheckMediaAccessPermission(
+     content::RenderFrameHost* render_frame_host,
+     const url::Origin& security_origin,
+diff --git a/shell/browser/api/electron_api_web_contents.h b/shell/browser/api/electron_api_web_contents.h
+index 37c5ec2..ff1dbfd 100644
+--- a/shell/browser/api/electron_api_web_contents.h
++++ b/shell/browser/api/electron_api_web_contents.h
+@@ -669,6 +669,8 @@ class WebContents final : public ExclusiveAccessContext,
+   void RequestKeyboardLock(content::WebContents* web_contents,
+                            bool esc_key_locked) override;
+   void CancelKeyboardLockRequest(content::WebContents* web_contents) override;
++  bool AllowKeyboardLockForInnerContents(
++      content::WebContents* web_contents) override;
+   bool CheckMediaAccessPermission(content::RenderFrameHost* render_frame_host,
+                                   const url::Origin& security_origin,
+                                   blink::mojom::MediaStreamType type) override;

@@ -6,7 +6,7 @@ on:
       expected_version:
         description: Exact package version to publish as an unsigned release
         required: true
-        default: 0.6.0
+        default: 1.1.0
         type: string
       publish:
         description: Publish the verified candidate (false only builds and verifies)
@@ -41,6 +41,9 @@ jobs:
     timeout-minutes: 240
     environment: public-release
     env:
+      # CI desktops are disposable: test windows stay on screen there, as
+      # off-screen test windows made the e2e suites time out on hosted runners.
+      VAST_TEST_WINDOW_MODE: foreground
       VAST_RELEASE_CHANNEL: ${{ inputs.channel }}
       VAST_EXPECTED_VERSION: ${{ inputs.expected_version }}
       VAST_RESUME_RUN_ID: ${{ inputs.resume_run_id }}
@@ -48,12 +51,11 @@ jobs:
       VAST_PUBLIC_UNSIGNED_RELEASE: '1'
       VAST_UNSIGNED_RELEASE_ACK: ${{ inputs.risk_ack }}
       VAST_RELEASE_REPO: vstxx/vast-public
-      VAST_PREVIOUS_VERSION: 0.5.5
-      VAST_PREVIOUS_RELEASE_BASE_URL: https://github.com/vstxx/vast-public/releases/download/v0.5.5
+      VAST_PREVIOUS_VERSION: 0.6.0
+      VAST_PREVIOUS_RELEASE_BASE_URL: https://github.com/vstxx/vast-public/releases/download/v0.6.0
       VAST_PREVIOUS_SIGNATURE_POLICY: unsigned
       VAST_CURRENT_SIGNATURE_POLICY: unsigned
       VAST_UPDATE_ENABLED: '1'
-      VAST_OBFUSCATE: '1'
       VAST_RELAY_ENABLED: '1'
       VAST_RELAY_ENVIRONMENT: production
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
@@ -219,7 +221,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
           powershell -NoProfile -ExecutionPolicy Bypass -File tests/windows-clean-uninstall.test.ps1 -InstallerPath "release/Installer/Vast-Setup-$version.exe"
-      - name: Verify real public 0.5.5 to local candidate upgrade
+      - name: Verify real public 0.6.0 to local candidate upgrade
         if: inputs.resume_run_id == ''
         shell: pwsh
         run: |
@@ -280,10 +282,10 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
           $notes = Join-Path $env:RUNNER_TEMP 'vast-unsigned-release-notes.md'
-          $releaseDetailsPath = 'docs/PUBLIC_RELEASE_0.6.0.md'
+          $releaseDetailsPath = 'docs/PUBLIC_RELEASE_1.1.0.md'
           if (-not (Test-Path -LiteralPath $releaseDetailsPath)) { throw "Missing release notes: $releaseDetailsPath" }
-          $releaseDetails = Get-Content -Raw -Encoding utf8 'docs/PUBLIC_RELEASE_0.6.0.md'
-          if ($releaseDetails.Contains('RELEASE_NOTES_DRAFT')) { throw 'Complete the 0.6.0 release notes before publication.' }
+          $releaseDetails = Get-Content -Raw -Encoding utf8 'docs/PUBLIC_RELEASE_1.1.0.md'
+          if ($releaseDetails.Contains('RELEASE_NOTES_DRAFT')) { throw 'Complete the 1.1.0 release notes before publication.' }
           @(
             "# Vast $version — PUBLIC UNSIGNED RELEASE",
             "",

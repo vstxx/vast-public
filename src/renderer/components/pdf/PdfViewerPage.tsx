@@ -1,4 +1,5 @@
 import { copyText } from '../../lib/clipboard'
+import { setPdfTabUnsaved } from '../../lib/pdf-unsaved'
 import 'pdfjs-dist/legacy/web/pdf_viewer.css'
 
 import {
@@ -399,7 +400,7 @@ function PdfThumbnailItem({
           : 'border-white/8 bg-white/[0.035] hover:border-white/[0.14] hover:bg-white/6'
       }`}
     >
-      <div className="mb-3 flex items-center justify-between gap-3 text-[11px] uppercase tracking-[0.18em] text-vast-soft">
+      <div className="mb-3 flex items-center justify-between gap-3 text-xs text-vast-soft">
         <span>Page</span>
         <span>{label}</span>
       </div>
@@ -834,6 +835,10 @@ export function PdfViewerPage({ tab }: { tab: Tab }): JSX.Element {
 
         pdfDocumentRef.current = pdfDocument
         setPagesCount(pdfDocument.numPages)
+        // Filled-in form fields are unsaved work until the PDF is saved.
+        const storage = pdfDocument.annotationStorage as unknown as { onSetModified: (() => void) | null; onResetModified: (() => void) | null }
+        storage.onSetModified = () => setPdfTabUnsaved(tab.id, true)
+        storage.onResetModified = () => setPdfTabUnsaved(tab.id, false)
 
         const [outlineItems, labels, pdfPermissions, metadata] = await Promise.all([
           pdfDocument.getOutline().catch(() => []),
@@ -908,6 +913,7 @@ export function PdfViewerPage({ tab }: { tab: Tab }): JSX.Element {
       eventBusRef.current = null
       linkServiceRef.current = null
       pdfViewerRef.current = null
+      setPdfTabUnsaved(tab.id, false)
       rangeTransportRef.current?.abort()
       rangeTransportRef.current = null
       void loadingTaskRef.current?.destroy().catch(() => undefined)
@@ -930,6 +936,14 @@ export function PdfViewerPage({ tab }: { tab: Tab }): JSX.Element {
       } else if (detail.type === 'focus-search') {
         searchInputRef.current?.focus()
         searchInputRef.current?.select()
+      } else if (detail.type === 'find-next' || detail.type === 'find-previous') {
+        if (!searchQueryRef.current.trim()) {
+          searchInputRef.current?.focus()
+          return
+        }
+        goToSearchMatchRef.current(detail.type === 'find-previous')
+      } else if (detail.type === 'save') {
+        void handleDownloadRef.current()
       }
     }
 
@@ -1014,6 +1028,11 @@ export function PdfViewerPage({ tab }: { tab: Tab }): JSX.Element {
     [copyAllowed, documentInfo, pagesCount, permissions, printAllowed, sourceHost, sourceUrl]
   )
 
+  const searchQueryRef = useRef(searchQuery)
+  searchQueryRef.current = searchQuery
+  const goToSearchMatchRef = useRef<(findPrevious: boolean) => void>(() => undefined)
+  const handleDownloadRef = useRef<() => Promise<void>>(async () => undefined)
+
   const goToSearchMatch = (findPrevious: boolean): void => {
     const eventBus = eventBusRef.current
     if (!eventBus || !searchQuery.trim()) return
@@ -1034,14 +1053,28 @@ export function PdfViewerPage({ tab }: { tab: Tab }): JSX.Element {
     if (!resourceId || !sourceUrl || loadState !== 'ready' || saving) return
     setSaving(true)
     try {
-      const result = await window.vast.pdf.save(resourceId, fallbackPdfFilename(sourceUrl, documentInfo.filename))
+      const pdfDocument = pdfDocumentRef.current
+      const filename = fallbackPdfFilename(sourceUrl, documentInfo.filename)
+      // With filled-in form fields, save what the person sees (PDF.js writes
+      // the field values into the document), as Chrome's viewer does.
+      const edited = Boolean(pdfDocument && pdfDocument.annotationStorage.size > 0)
+      const result = edited && pdfDocument
+        ? await window.vast.pdf.saveEdited(resourceId, filename, await pdfDocument.saveDocument())
+        : await window.vast.pdf.save(resourceId, filename)
       if (!result.ok) throw new Error(result.error || 'PDF save failed.')
+      if (edited && !result.canceled) {
+        pdfDocument?.annotationStorage.resetModified()
+        setPdfTabUnsaved(tab.id, false)
+      }
     } catch (error: unknown) {
       console.error('[vast:pdf:save] failed without exposing document data:', error instanceof Error ? error.message : 'unknown error')
     } finally {
       setSaving(false)
     }
   }
+
+  goToSearchMatchRef.current = goToSearchMatch
+  handleDownloadRef.current = handleDownload
 
   const handleCopyLink = (): void => {
     if (!sourceUrl || localSource) return
@@ -1096,7 +1129,7 @@ export function PdfViewerPage({ tab }: { tab: Tab }): JSX.Element {
         <InternalEmptyState
           icon={FileText}
           title="Missing PDF source"
-          description="This internal viewer route does not contain a valid, window-scoped PDF resource."
+          description="This PDF link is not valid."
         />
       </div>
     )
@@ -1106,7 +1139,7 @@ export function PdfViewerPage({ tab }: { tab: Tab }): JSX.Element {
     <div className="pdf-viewer-shell flex h-full min-h-0 flex-col gap-2 bg-[radial-gradient(circle_at_top,rgba(255,162,94,0.12),transparent_26%),linear-gradient(180deg,#090909,#050505)] p-2 md:p-3">
       <section className="vast-glass-panel relative z-40 rounded-card px-3 py-2">
         <div className="flex items-center gap-2">
-          <span className="shrink-0 rounded-control border border-[rgba(255,175,110,0.22)] bg-[rgba(255,154,82,0.12)] px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-[#ffd4b4]">Built-in PDF</span>
+          <span className="shrink-0 rounded-control border border-[rgba(255,175,110,0.22)] bg-[rgba(255,154,82,0.12)] px-2.5 py-0.5 text-xs font-semibold text-[#ffd4b4]">Built-in PDF</span>
           <span className="min-w-0 flex-1 truncate text-sm font-semibold text-white" title={documentName}>{documentName}</span>
           <span className="hidden shrink-0 items-center gap-1.5 text-[11px] text-vast-soft sm:flex">
             {sourceHost && <span>{sourceHost}</span>}
@@ -1266,7 +1299,7 @@ export function PdfViewerPage({ tab }: { tab: Tab }): JSX.Element {
                 <div className="space-y-2">
                   {infoRows.map(([label, value]) => (
                     <div key={label} className="rounded-card border border-white/8 bg-white/[0.035] p-3">
-                      <div className="text-[11px] font-semibold uppercase tracking-[0.16em] text-vast-soft">{label}</div>
+                      <div className="text-xs font-semibold text-vast-soft">{label}</div>
                       <div className="mt-1 wrap-break-word text-sm text-white">{value}</div>
                     </div>
                   ))}
@@ -1339,7 +1372,7 @@ export function PdfViewerPage({ tab }: { tab: Tab }): JSX.Element {
                         passwordRequest.submit(trimmed)
                       }}
                     >
-                      <div className="inline-flex items-center gap-2 rounded-control border border-[rgba(255,175,110,0.24)] bg-[rgba(255,154,82,0.12)] px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.16em] text-[#ffd4b4]">
+                      <div className="inline-flex items-center gap-2 rounded-control border border-[rgba(255,175,110,0.24)] bg-[rgba(255,154,82,0.12)] px-3 py-1 text-xs font-semibold text-[#ffd4b4]">
                         <FileText className="h-3.5 w-3.5" />Protected PDF
                       </div>
                       <div className="mt-4 text-xl font-semibold text-white">
@@ -1388,7 +1421,7 @@ export function PdfViewerPage({ tab }: { tab: Tab }): JSX.Element {
                     <InternalEmptyState
                       icon={FileText}
                       title="Unable to render this PDF"
-                      description={loadError ?? 'The document could not be opened by the internal PDF viewer.'}
+                      description={loadError ?? 'The PDF could not be opened.'}
                       action={
                         <div className="flex flex-wrap justify-center gap-2">
                           <button

@@ -196,8 +196,8 @@ export function DiagnosticsPage(): JSX.Element {
         <section className="grid gap-4 md:grid-cols-4">
           <InternalMetricCard icon={Activity} label="Open tabs" value={String(tabs.length)} hint={`${tabs.filter((tab) => tab.lifecycle !== 'active').length} sleeping`} />
           <InternalMetricCard icon={Database} label="Origins" value={String(indexedOrigins.length)} hint={`${bookmarks.length} bookmarked domains`} />
-          <InternalMetricCard icon={Activity} label="Macros" value={String(macros.length)} hint={`${history.length} history entries`} />
-          <InternalMetricCard icon={History} label="Timeline entries" value={String(snapshots.length)} hint="Session memory snapshots" />
+          <InternalMetricCard icon={Activity} label="Macros" value={String(macros.length)} hint={`${history.length} in history`} />
+          <InternalMetricCard icon={History} label="Timeline entries" value={String(snapshots.length)} />
         </section>
 
         <section className="grid gap-5 lg:grid-cols-2">
@@ -304,7 +304,6 @@ export function DiagnosticsPage(): JSX.Element {
               <InternalEmptyState
                 icon={Database}
                 title="No origins match"
-                description="Open a few sites or clear the search to review locally known origins and recent site activity."
               />
             )}
           </div>
@@ -335,7 +334,6 @@ export function DiagnosticsPage(): JSX.Element {
               <InternalEmptyState
                 icon={History}
                 title="No timeline captures yet"
-                description="Open a few pages, switch workspaces, or save a manual snapshot to start building local session history."
               />
             )}
           </div>

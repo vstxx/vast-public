@@ -1,3 +1,4 @@
+import { flushProfile, loadProfile } from '../../store/profile-persistence'
 import { ArrowLeft, ArrowRight, Database, Sparkles, Wifi } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import vastIcon from '../../../../assets/logos/vasticon.png'
@@ -217,7 +218,7 @@ export function OnboardingPage(): JSX.Element {
   }, [discardPrepared, step])
 
   const refreshExtensionImport = useCallback(async (): Promise<void> => {
-    const data = await window.vast.storage.load()
+    const data = await loadProfile()
     useBrowserStore.getState().hydrate(data)
     const status = await window.vast.importer.status()
     setPendingExtensionIds(status.pendingExtensionIds)
@@ -287,7 +288,7 @@ export function OnboardingPage(): JSX.Element {
       const workspace = state.workspaces.find((entry) => entry.id === state.activeWorkspaceId)
       const tab = state.tabs.find((entry) => entry.id === workspace?.activeTabId)
       if (tab && matchesInternalUrl(tab.url, INTERNAL_ONBOARDING_URL)) state.navigateTab(tab.id, INTERNAL_NEW_TAB_URL)
-      const saved = await window.vast.storage.flush(useBrowserStore.getState().toPersistedData())
+      const saved = await flushProfile()
       if (!saved.ok) throw new Error(saved.error ?? 'Could not save.')
     } catch (error) {
       console.error('[onboarding] Skipping could not be persisted:', error)
@@ -306,7 +307,7 @@ export function OnboardingPage(): JSX.Element {
       const currentPreview = preparedRef.current
       if (currentPreview && committedReceipt?.operationId !== currentPreview.preview.token) {
         if (currentPreview.preview.expiresAt <= Date.now()) throw new Error('Import preview expired. Go Back and prepare it again.')
-        const beforeCommit = await window.vast.storage.flush(useBrowserStore.getState().toPersistedData())
+        const beforeCommit = await flushProfile()
         if (!beforeCommit.ok) throw new Error(beforeCommit.error ?? 'Could not save onboarding choices before import.')
         const receipt = await window.vast.importer.commit({
           token: currentPreview.preview.token,
@@ -314,7 +315,7 @@ export function OnboardingPage(): JSX.Element {
           selectedExtensionIds
         })
         setCommittedReceipt(receipt)
-        const committed = await window.vast.storage.load()
+        const committed = await loadProfile()
         useBrowserStore.getState().hydrate(committed)
         setImportSummary({
           bookmarksAdded: receipt.counts.bookmarks.added,
@@ -334,7 +335,7 @@ export function OnboardingPage(): JSX.Element {
       }
       completeOnboarding()
       const state = useBrowserStore.getState()
-      const completedSave = await window.vast.storage.flush(state.toPersistedData())
+      const completedSave = await flushProfile()
       if (!completedSave.ok) throw new Error(completedSave.error ?? 'Final onboarding save failed.')
       const workspace = state.workspaces.find((entry) => entry.id === state.activeWorkspaceId)
       const tab = state.tabs.find((entry) => entry.id === workspace?.activeTabId)
@@ -342,12 +343,12 @@ export function OnboardingPage(): JSX.Element {
         state.navigateTab(tab.id, INTERNAL_NEW_TAB_URL)
       }
       window.dispatchEvent(new Event('vast:persist-navigation'))
-      const navigationSave = await window.vast.storage.flush(useBrowserStore.getState().toPersistedData())
+      const navigationSave = await flushProfile()
       if (!navigationSave.ok) throw new Error(navigationSave.error ?? 'Could not save final navigation.')
     } catch (error) {
       console.error('[onboarding] Completion could not be persisted:', error)
       setFinishError(error instanceof Error ? error.message : 'Setup could not be saved. Retry without repeating the import.')
-      try { useBrowserStore.getState().hydrate(await window.vast.storage.load()) } catch { /* Keep the visible error. */ }
+      try { useBrowserStore.getState().hydrate(await loadProfile()) } catch { /* Keep the visible error. */ }
     } finally {
       completingRef.current = false
       setCompleting(false)

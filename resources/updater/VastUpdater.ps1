@@ -7,7 +7,7 @@ param(
   [string] $ConfigPath = '',
   [string] $LogPath = '',
   [string] $TargetVersion = '1.0.8',
-  [ValidateSet('alpha', 'beta', 'stable')]
+  [ValidateSet('dev', 'alpha', 'beta', 'stable')]
   [string] $TargetChannel = 'stable',
   [string] $TargetEdition = '',
   [switch] $ForceClose,
@@ -21,6 +21,7 @@ $ErrorActionPreference = 'Stop'
 $script:VastLogPath = $null
 $script:VastDefaultCriticalItems = @(
   'vast-data.json',
+  'ProfileStorage',
   'vast-network-devices.json',
   'Local State',
   'Preferences',
@@ -1126,6 +1127,7 @@ function Sync-VastLegacyUserData {
 
   $migrationItems = @(
     'vast-data.json',
+    'ProfileStorage',
     'vast-network-devices.json',
     'Local State',
     'Preferences',
@@ -1153,6 +1155,7 @@ function Sync-VastLegacyUserData {
   $timestamp = (Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss')
   $migrationBackupRoot = Join-Path (Join-Path $canonicalRoot 'Backups') ("PreLegacyUserDataMigration-$TargetVersion-$timestamp")
   $migrated = New-Object System.Collections.Generic.List[string]
+  $canonicalProfileExists = Test-Path -LiteralPath (Join-Path $canonicalRoot 'ProfileStorage\profile.sqlite') -PathType Leaf
 
   for ($i = 1; $i -lt $UserDataRoots.Count; $i++) {
     $legacyRoot = $UserDataRoots[$i]
@@ -1160,7 +1163,11 @@ function Sync-VastLegacyUserData {
       continue
     }
 
+    $profileJsonMigrated = $false
     foreach ($item in $migrationItems) {
+      if ($canonicalProfileExists -and ($item -eq 'vast-data.json' -or $item -eq 'ProfileStorage')) { continue }
+      # Only move a native store with its compatibility snapshot from the same root.
+      if ($item -eq 'ProfileStorage' -and -not $profileJsonMigrated) { continue }
       $source = Join-Path $legacyRoot $item
       if (-not (Test-Path -LiteralPath $source)) {
         continue
@@ -1189,6 +1196,10 @@ function Sync-VastLegacyUserData {
       }
 
       Copy-VastBackupItem -Source $source -Destination $target
+      if ($item -eq 'vast-data.json') { $profileJsonMigrated = $true }
+      if ($item -eq 'ProfileStorage') {
+        $canonicalProfileExists = Test-Path -LiteralPath (Join-Path $target 'profile.sqlite') -PathType Leaf
+      }
       $migrated.Add($item)
       Write-VastLog "Migrated legacy user data item '$item' from '$legacyRoot' to '$canonicalRoot'."
     }
@@ -1472,7 +1483,7 @@ function Write-VastInstalledVersionFile {
   param(
     [string] $InstallPath,
     [string] $TargetVersion,
-    [ValidateSet('alpha', 'beta', 'stable')]
+    [ValidateSet('dev', 'alpha', 'beta', 'stable')]
     [string] $TargetChannel = 'stable'
   )
 
@@ -1490,7 +1501,7 @@ function Copy-VastApplicationRuntime {
     [string] $InstallPath,
     [string] $PayloadPath,
     [string] $TargetVersion,
-    [ValidateSet('alpha', 'beta', 'stable')]
+    [ValidateSet('dev', 'alpha', 'beta', 'stable')]
     [string] $TargetChannel = 'stable',
     [switch] $DryRun
   )
@@ -1567,7 +1578,7 @@ function Invoke-VastUpdate {
     [string] $ConfigPath = '',
     [string] $LogPath = '',
     [string] $TargetVersion = '1.0.8',
-    [ValidateSet('alpha', 'beta', 'stable')]
+    [ValidateSet('dev', 'alpha', 'beta', 'stable')]
     [string] $TargetChannel = 'stable',
     [string] $TargetEdition = '',
     [switch] $ForceClose,

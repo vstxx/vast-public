@@ -88,12 +88,182 @@ async function until(cdp, expression, label = expression, timeout = 10_000) {
 
 // Running motion and leftovers anywhere in the renderer.
 const RUNNING = `document.getAnimations().filter((a) => a.playState === 'running').length`
-const LEFTOVERS = `({ animations: document.getAnimations().length, exiting: document.querySelectorAll('[data-motion-exiting]').length, ghosts: [...document.body.children].filter((e) => e.matches('[aria-hidden="true"][inert]') && e.style.position === 'fixed').length })`
+const LEFTOVERS = `({ animations: document.getAnimations().length, exiting: document.querySelectorAll('[data-motion-exiting]').length, ghosts: document.querySelectorAll('[data-tab-ghost]').length })`
 async function settled(cdp, label) {
   await until(cdp, `(() => { const l = ${LEFTOVERS}; return l.animations === 0 && l.exiting === 0 && l.ghosts === 0 })()`, `${label}: motion settles with no leftovers`, 3000)
 }
 
-function seed(template, { layout = 'vertical', animations = true, motionLevel, tabs = 12, sidePanelMode = 'docked' } = {}) {
+async function compactPuristViewport(cdp) {
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 620, height: 420, deviceScaleFactor: 1, mobile: false })
+  await until(cdp, `innerWidth === 620 && innerHeight === 420`, 'compact viewport')
+}
+
+async function addressSuggestionsSuite(cdp, layout, theme, appearanceCases, verifyBackdrop = false) {
+  if (layout === 'purist' && await cdp.evaluate(`Boolean(document.querySelector('.topbar-island.is-collapsed'))`)) {
+    await cdp.click(`document.querySelector('.topbar-island-compact')`)
+  } else {
+    await cdp.click(`document.querySelector('.address-bar-input')`)
+  }
+  await until(cdp, `document.activeElement?.matches('.address-bar-input')`, `${layout}: address is focused`)
+  const addressSettled = `[...document.querySelectorAll('.topbar-island, .address-bar-form, .vast-top-address, [data-address-suggestions]')].every(element => element.getAnimations().length === 0)`
+  await until(cdp, addressSettled, `${layout}: address focus settles`)
+  const geometry = `(() => {
+    const input = document.querySelector('.address-bar-input');
+    const bar = input.closest('.vast-top-address');
+    const menu = document.querySelector('[data-address-suggestions]');
+    const field = input.getBoundingClientRect();
+    const edge = bar.getBoundingClientRect();
+    const results = menu?.getBoundingClientRect();
+    return {
+      input: [field.x, field.y, field.height],
+      toolbar: bar.closest('.address-bar-row').getBoundingClientRect().height,
+      edge: [edge.left, edge.top, edge.right, edge.bottom],
+      radius: parseFloat(getComputedStyle(bar).borderTopLeftRadius),
+      results: results ? [results.left, results.top, results.right, results.bottom] : null,
+      hasHistory: Boolean(menu?.textContent.includes('History')),
+      hitTest: results ? menu.contains(document.elementFromPoint(results.left + 20, results.bottom - 12)) : false,
+    };
+  })()`
+  const closed = await cdp.evaluate(geometry)
+  await cdp.send('Input.insertText', { text: 'motion history' })
+  await until(cdp, `document.querySelector('[data-address-suggestions]')`, `${layout}: suggestions open`)
+  await until(cdp, addressSettled, `${layout}: suggestions settle`)
+  const open = await cdp.evaluate(geometry)
+  assert(open.hasHistory, `${layout}: history is shown`)
+  assert(Math.abs(open.results[1] - closed.edge[3]) <= 1, `${layout}: suggestions attach to the address field (${JSON.stringify({ closed, open })})`)
+  assert(open.edge[3] - open.results[3] === 1 && open.results[0] - open.edge[0] === 1 && open.edge[2] - open.results[2] === 1, `${layout}: one border encloses the suggestions`)
+  assert(JSON.stringify(open.input) === JSON.stringify(closed.input) && open.toolbar === closed.toolbar, `${layout}: expanding suggestions keeps the input and toolbar stationary`)
+  assert(open.hitTest, `${layout}: visible suggestions receive pointer input`)
+  assert(open.radius === closed.radius && open.radius <= (closed.edge[3] - closed.edge[1]) / 2, `${layout}: opening results keeps the address field's corner shape`)
+
+  await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-transparency', value: 'reduce' }] })
+  await until(cdp, addressSettled, `${layout}: reduced-transparency paint settles`)
+  const reduced = await cdp.evaluate(`(() => {
+    const style = getComputedStyle(document.querySelector('.vast-top-address'));
+    const canvas = document.createElement('canvas').getContext('2d');
+    canvas.fillStyle = style.backgroundColor;
+    canvas.fillRect(0, 0, 1, 1);
+    return { reduced: matchMedia('(prefers-reduced-transparency: reduce)').matches, alpha: canvas.getImageData(0, 0, 1, 1).data[3], filter: style.backdropFilter };
+  })()`)
+  assert(reduced.reduced && reduced.alpha === 255 && reduced.filter === 'none', `${layout}: reduced transparency makes the surface solid and disables Frost (${JSON.stringify(reduced)})`)
+  await cdp.send('Emulation.setEmulatedMedia', { features: [] })
+  await until(cdp, addressSettled, `${layout}: default transparency settles`)
+  const paint = await cdp.evaluate(`(() => {
+    const shell = document.querySelector('.app-shell');
+    const bar = document.querySelector('.vast-top-address');
+    const menu = bar.querySelector('[data-address-suggestions]');
+    const row = menu.lastElementChild;
+    const originalStyle = shell.getAttribute('style');
+    const canvas = document.createElement('canvas').getContext('2d');
+    const sample = () => {
+      const style = getComputedStyle(bar);
+      canvas.clearRect(0, 0, 1, 1);
+      canvas.fillStyle = style.backgroundColor;
+      canvas.fillRect(0, 0, 1, 1);
+      return { color: [...canvas.getImageData(0, 0, 1, 1).data], filter: style.backdropFilter };
+    };
+    bar.style.transition = 'none';
+    const samples = { defaults: sample() };
+    for (const [key, variables] of Object.entries(${JSON.stringify(appearanceCases)})) {
+      for (const [name, value] of Object.entries(variables)) shell.style.setProperty(name, value);
+      samples[key] = sample();
+      shell.setAttribute('style', originalStyle);
+    }
+    for (const [name, value] of Object.entries(${JSON.stringify(appearanceCases.frosted)})) shell.style.setProperty(name, value);
+    const wasLowEffects = shell.classList.contains('low-effects');
+    shell.classList.add('low-effects');
+    samples.lowEffects = sample();
+    shell.classList.toggle('low-effects', wasLowEffects);
+    shell.setAttribute('style', originalStyle);
+    const radii = [6, 26, 36].map(value => {
+      shell.style.setProperty('--vast-radius-base', value + 'px');
+      const outer = parseFloat(getComputedStyle(bar).borderBottomLeftRadius);
+      const inner = parseFloat(getComputedStyle(row).borderBottomLeftRadius);
+      const menuStyle = getComputedStyle(menu);
+      const inset = parseFloat(menuStyle.paddingLeft) + parseFloat(getComputedStyle(bar).borderLeftWidth);
+      return { outer, inner, inset, bottom: parseFloat(menuStyle.paddingBottom) };
+    });
+    shell.setAttribute('style', originalStyle);
+    bar.style.removeProperty('transition');
+    return { samples, radii };
+  })()`)
+  const { defaults, opaque, tinted, clear, frosted, backgroundBlur, lowEffects } = paint.samples
+  const neutral = { dark: [11, 11, 11, 255], dim: [36, 36, 36, 255], light: [248, 250, 252, 255] }[theme]
+  assert(defaults.color[3] === 228, `${layout}: the default Transparency reaches the open surface (${JSON.stringify(defaults)})`)
+  assert(opaque.color.every((channel, index) => channel === neutral[index]) && opaque.filter === 'none', `${theme}: Transparency 0 keeps the themed surface opaque and skips Frost (${JSON.stringify(opaque)})`)
+  assert(tinted.color[2] - tinted.color[0] > 10 && tinted.color[3] === 255, `${theme}: the blue surface tint still applies`)
+  assert(clear.color[3] === 77 && clear.filter === 'none', `${layout}: Transparency 100 and Frost 0 produce a clear surface (${JSON.stringify(clear)})`)
+  assert(frosted.color[3] === clear.color[3] && frosted.filter === 'blur(20px) saturate(1.45)', `${layout}: Frost and Saturation reach the translucent surface (${JSON.stringify(frosted)})`)
+  assert(backgroundBlur.filter === frosted.filter, `${layout}: Background blur stays independent of Frost`)
+  assert(lowEffects.color[3] === clear.color[3] && lowEffects.filter === 'none', `${layout}: low effects retain Transparency and skip Frost (${JSON.stringify(lowEffects)})`)
+  assert(paint.radii[0].outer < paint.radii[1].outer && paint.radii[1].outer <= paint.radii[2].outer, `${layout}: the panel responds to Corner radius`)
+  for (const { outer, inner, inset, bottom } of paint.radii) {
+    assert(inner > 0 && Math.abs(outer - inner - inset) < 0.1 && Math.abs(bottom - inset + 1) < 0.1, `${layout}: the last row follows the panel corners at every radius (${JSON.stringify(paint.radii)})`)
+  }
+  if (verifyBackdrop) await addressBackdropSuite(cdp, layout, appearanceCases)
+  if (layout === 'purist') {
+    const colors = await cdp.evaluate(`(() => {
+      const title = document.querySelector('[data-address-suggestions] button .truncate');
+      const style = getComputedStyle(title);
+      const expected = document.createElement('span');
+      expected.style.color = style.getPropertyValue('--vast-text');
+      return [style.color, expected.style.color];
+    })()`)
+    assert(colors[0] === colors[1], 'suggestion titles use the active light theme foreground')
+    await cdp.key('ArrowUp', 'ArrowUp', 38)
+    await until(cdp, `(() => {
+      const menu = document.querySelector('[data-address-suggestions]');
+      const last = menu.lastElementChild;
+      return menu.scrollTop > 0 && last.getBoundingClientRect().bottom <= menu.getBoundingClientRect().bottom;
+    })()`, 'the keyboard selection brings the last result into view')
+    await cdp.send('Input.insertText', { text: ' ' })
+    await until(cdp, `document.querySelector('[data-address-suggestions]')?.scrollTop === 0`, 'editing returns to the first result')
+  }
+  await escape(cdp)
+  await until(cdp, `!document.querySelector('[data-address-suggestions]')`, `${layout}: Escape closes suggestions`)
+  pass(`${layout} address suggestions`, `${theme} surface follows Transparency, Frost, Saturation, tint and radius; results stay attached`)
+}
+
+async function addressBackdropSuite(cdp, layout, appearanceCases) {
+  // Sample over the real guest page, below the toolbar and away from result text.
+  const strip = await cdp.evaluate(`(() => {
+    const list = document.querySelector('[data-address-suggestions]').getBoundingClientRect();
+    const guest = document.querySelector('webview.browser-webview').getBoundingClientRect();
+    const island = document.querySelector('.topbar-island')?.getBoundingClientRect();
+    const y = Math.round(Math.max(list.top, guest.top, island?.bottom ?? 0) + 55);
+    return { x: Math.round(list.left + list.width / 2), y, width: 64 };
+  })()`)
+  const originalStyle = await cdp.evaluate(`document.querySelector('.app-shell').getAttribute('style')`)
+  const contrast = async (variables) => {
+    await cdp.evaluate(`(() => {
+      const shell = document.querySelector('.app-shell');
+      for (const [name, value] of Object.entries(${JSON.stringify(variables)})) shell.style.setProperty(name, value);
+    })()`)
+    await until(cdp, `document.querySelector('.vast-top-address').getAnimations().length === 0`, 'address backdrop settles')
+    const capture = await cdp.send('Page.captureScreenshot')
+    return cdp.evaluate(`(async () => {
+      const image = new Image();
+      image.src = 'data:image/png;base64,${capture.data}';
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const context = canvas.getContext('2d');
+      context.drawImage(image, 0, 0);
+      const scale = image.width / innerWidth;
+      const rgba = context.getImageData(Math.round(${strip.x} * scale), Math.round(${strip.y} * scale), Math.round(${strip.width} * scale), 1).data;
+      const brightness = Array.from(rgba).filter((_, i) => i % 4 === 0);
+      return Math.max(...brightness) - Math.min(...brightness);
+    })()`)
+  }
+  const opaque = await contrast(appearanceCases.opaque)
+  const clear = await contrast(appearanceCases.clear)
+  const frosted = await contrast(appearanceCases.frosted)
+  await cdp.evaluate(`document.querySelector('.app-shell').setAttribute('style', ${JSON.stringify(originalStyle)})`)
+  assert(clear > opaque + 35 && frosted < clear / 2, `${layout}: rendered page stripes show through and soften with Frost (${JSON.stringify({ opaque, clear, frosted })})`)
+}
+
+function seed(template, { layout = 'vertical', theme = 'dark', animations = true, motionLevel, tabs = 12, sidePanelMode = 'docked', isolatedWorkspace = false } = {}) {
   const data = structuredClone(template)
   const workspace = data.workspaces.find((item) => !item.isPrivate) || data.workspaces[0]
   const now = Date.now()
@@ -103,6 +273,7 @@ function seed(template, { layout = 'vertical', animations = true, motionLevel, t
   data.settings.advanced.confirmBeforeClosingManyTabs = false
   data.settings.advanced.experimentalFeatures = layout === 'purist'
   data.settings.layoutMode = layout
+  data.settings.theme = theme
   data.settings.animations = animations
   data.settings.sidePanel.mode = sidePanelMode
   if (motionLevel) data.settings.motionLevel = motionLevel
@@ -116,6 +287,12 @@ function seed(template, { layout = 'vertical', animations = true, motionLevel, t
   }))
   workspace.activeTabId = 't0'
   data.activeWorkspaceId = workspace.id
+  if (isolatedWorkspace) {
+    data.workspaces.push({
+      id: 'workspace-incognito', name: 'Incognito', color: '#999999', icon: 'Shield', order: 1,
+      isPrivate: true, createdAt: now, updatedAt: now
+    })
+  }
   data.history = Array.from({ length: 60 }, (_, index) => ({ id: `h${index}`, title: `Motion history ${index}`, url: `http://127.0.0.1:${serverPort}/history/${index}`, visitCount: 1, lastVisitedAt: now - index * 60_000 }))
   return data
 }
@@ -203,10 +380,16 @@ async function standardSuite(cdp) {
   await until(cdp, `[...document.querySelectorAll('.vast-toast')].some((e) => e.textContent.includes('Security'))`, 'error toast')
   const errorAnimated = await cdp.evaluate(`[...document.querySelectorAll('.vast-toast')].find((e) => e.textContent.includes('Security')).getAnimations().length`)
   assert(toastsEntering === 3 && errorAnimated === 0, `info toasts enter (${toastsEntering}); critical toast appears immediately (${errorAnimated})`)
+  const toastHeights = await cdp.evaluate(`[...document.querySelectorAll('.vast-toast:not([data-motion-exiting])')].map((e) => Math.round(e.getBoundingClientRect().height))`)
+  assert(toastHeights.every((height) => height <= 60), `title + one-line notifications stay compact (${toastHeights.join(', ')}px)`)
+  // Clicking the card itself, not the X, dismisses it.
+  await settled(cdp, 'stack repositioned')
+  await cdp.click(`[...document.querySelectorAll('.vast-toast')].find((e) => e.textContent.includes('Security')).querySelector('.vast-notification-title')`)
+  await until(cdp, `![...document.querySelectorAll('.vast-toast:not([data-motion-exiting])')].some((e) => e.textContent.includes('Security'))`, 'clicked toast dismisses')
   await cdp.evaluate(`for (const button of document.querySelectorAll('.vast-toast:not([data-motion-exiting]) button[aria-label="Dismiss notification"]')) button.click()`)
   await until(cdp, `!document.querySelector('.vast-notification-stack')`, 'stack empties', 2000)
   await settled(cdp, 'notifications')
-  pass('notification stack', 'three enter, one withdraws, the rest reposition, critical appears immediately')
+  pass('notification stack', 'compact cards; three enter, one withdraws, the rest reposition, critical appears immediately, a click on the card dismisses it')
 
   // Focus restoration and Escape for a modal.
   await cdp.evaluate(`document.querySelector('button[title="New workspace"]').focus()`)
@@ -284,15 +467,39 @@ async function standardSuite(cdp) {
   await settled(cdp, 'enhanced')
   pass('motion level setting', 'Off/Standard/Enhanced select applies live; Enhanced uses its own timing')
 
-  // Tabs: close withdraws a snapshot while neighbours slide; pin repositions; group change moves.
+  // Tabs: a closed tab folds away under its neighbours while they slide; pin repositions; group change moves.
   await cdp.evaluate(WATCH_RESIZES)
+  // Each frame of the close: the folding tab stays under and behind the tab
+  // that slides in after it (no overlap, no gap growing), and only shrinks.
+  await cdp.evaluate(`(() => {
+    const frames = [];
+    window.__foldFrames = frames;
+    const sample = () => {
+      const ghost = document.querySelector('[data-tab-ghost]');
+      const next = document.querySelector('[data-tab-motion-id="t4"]');
+      if (ghost && next) {
+        const g = ghost.getBoundingClientRect();
+        const n = next.getBoundingClientRect();
+        frames.push(next.closest('[data-tab-sidebar]') ? { end: g.bottom, start: n.top, size: g.height } : { end: g.right, start: n.left, size: g.width });
+      }
+      if (frames.length < 40 && performance.now() < start + 3000) requestAnimationFrame(sample);
+    };
+    const start = performance.now();
+    requestAnimationFrame(sample);
+  })()`)
   await cdp.click(`document.querySelector('[data-tab-motion-id="t3"]')`, 'right', { x: 10, y: 8 })
   await until(cdp, `document.querySelector('[role="menu"]')`, 'tab menu')
   await cdp.click(`[...document.querySelectorAll('[role="menuitem"]')].find((e) => e.querySelector('.block.truncate')?.textContent.trim() === 'Close tab')`)
   await until(cdp, `!document.querySelector('[data-tab-motion-id="t3"]')`, 't3 closed')
-  const closing = await cdp.evaluate(`({ ghosts: [...document.body.children].filter((e) => e.matches('[aria-hidden="true"][inert]') && e.style.position === 'fixed').length, moving: ['t4','t5'].filter((id) => document.querySelector('[data-tab-motion-id="' + id + '"]').getAnimations().some((a) => a.id === 'vast-tab-motion')).length })`)
-  assert(closing.ghosts === 1 && closing.moving === 2, `close: ${JSON.stringify(closing)}`)
+  const closing = await cdp.evaluate(`({ ghosts: document.querySelectorAll('[data-tab-ghost]').length, moving: ['t4','t5'].filter((id) => document.querySelector('[data-tab-motion-id="' + id + '"]').getAnimations().some((a) => a.id === 'vast-tab-motion')).length })`)
+  // The tabs after it follow the shrinking slot through layout, not a transform.
+  assert(closing.ghosts === 1 && closing.moving === 0, `close: ${JSON.stringify(closing)}`)
   await settled(cdp, 'tab close')
+  const fold = await cdp.evaluate('window.__foldFrames')
+  assert(fold.length >= 3, `fold sampled ${fold.length} frames`)
+  assert(fold.every((frame) => frame.end <= frame.start + 1), `folding tab never overlaps its neighbour: ${JSON.stringify(fold)}`)
+  assert(fold.every((frame, index) => index === 0 || frame.size <= fold[index - 1].size + 0.5), `folding tab only shrinks: ${JSON.stringify(fold)}`)
+  assert(fold.at(-1).start < fold[0].start - 8, `the next tab closes the gap: ${JSON.stringify(fold)}`)
   await cdp.click(`document.querySelector('[data-tab-motion-id="t5"]')`, 'right', { x: 10, y: 8 })
   await until(cdp, `document.querySelector('[role="menu"]')`, 'tab menu')
   await cdp.click(`[...document.querySelectorAll('[role="menuitem"]')].find((e) => e.querySelector('.block.truncate')?.textContent.trim() === 'Pin tab')`)
@@ -301,7 +508,7 @@ async function standardSuite(cdp) {
   assert(!/scale/.test(scale), `reposition never scales: ${scale}`)
   await settled(cdp, 'pin')
   assert(await cdp.evaluate('window.__resizes') === 0, 'tab motion never resizes the page')
-  pass('tab FLIP', 'closed tab withdraws while neighbours slide; pinning repositions by translation only; no page resize')
+  pass('tab FLIP', 'closed tab folds away while neighbours slide; pinning repositions by translation only; no page resize')
 
   // Sidebar collapse/expand: one page resize per toggle, labels fade back once.
   const sidebarState = `(() => { const a = document.querySelector('[data-tab-sidebar]'); return { width: Math.round(a.getBoundingClientRect().width), content: a.dataset.sidebarContent } })()`
@@ -395,6 +602,68 @@ async function workspaceMenuSuite(cdp, layout) {
   pass(`${layout} workspace menu`, 'anchored to its button, Escape and outside click close, rapid input ends in the last state')
 }
 
+async function trailingActionsSuite(cdp, reducedMotion) {
+  const tab = `document.querySelector('.horizontal-tab[data-tab-motion-id="t1"]')`
+  const row = `[...document.querySelectorAll('[data-testid="workspace-popover"] .vast-menu-row')].find(row => row.textContent.includes('Isolated'))`
+  await palette(cdp)
+  await until(cdp, `document.activeElement?.closest('.command-palette-shell')`, 'palette input focused')
+  await cdp.send('Input.insertText', { text: 'Smart unload' })
+  const smartUnload = `[...document.querySelectorAll('.command-palette-item')].find(button => button.textContent.includes('Open Smart Unload'))`
+  await until(cdp, smartUnload, 'Smart Unload command')
+  await cdp.evaluate(`(${smartUnload}).click()`)
+  await until(cdp, `document.querySelector('.smart-unload-panel')`, 'Smart Unload panel')
+  await settled(cdp, 'Smart Unload panel open')
+  await cdp.click(`[...document.querySelectorAll('.smart-unload-panel button')].find(button => button.textContent.includes('Deep discard inactive tabs'))`)
+  await cdp.click(`document.querySelector('.smart-unload-close')`)
+  await settled(cdp, 'Smart Unload panel closed')
+  await until(cdp, `${tab}?.querySelector('[aria-label^="Asleep"]')`, 'sleeping tab icon')
+  const movePointer = async (target) => {
+    const point = await cdp.evaluate(`(() => { const { left, top, height } = (${target}).getBoundingClientRect(); return { x: left + 16, y: top + height / 2 }; })()`)
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
+  }
+  const check = async (target, actionTitle, indicator, restingGap) => {
+    const measure = `(() => {
+      const row = ${target};
+      const action = row.querySelector('[title="${actionTitle}"]');
+      const indicator = ${indicator};
+      const { right, width } = row.getBoundingClientRect();
+      const actionBounds = action.getBoundingClientRect();
+      const style = getComputedStyle(action);
+      return {
+        gap: right - indicator.getBoundingClientRect().right,
+        actionX: actionBounds.left,
+        width,
+        opacity: Number(style.opacity),
+        pointerEvents: style.pointerEvents,
+        hovered: row.matches(':hover'),
+        focused: row.matches(':focus-within'),
+        animating: row.getAnimations({ subtree: true }).some(animation => animation.transitionProperty === 'padding-inline-end' || animation.transitionProperty === 'padding-right')
+      };
+    })()`
+    const idle = await cdp.evaluate(measure)
+    assert(Math.abs(idle.gap - restingGap) < 1 && idle.opacity === 0 && idle.pointerEvents === 'none', `${actionTitle}: indicator reaches the row edge at rest (${JSON.stringify(idle)})`)
+    await movePointer(target)
+    const entering = await cdp.evaluate(measure)
+    assert(entering.animating === !reducedMotion, `${actionTitle}: slide follows reduced-motion preference (${JSON.stringify(entering)})`)
+    const hovered = await until(cdp, `(() => { const state = ${measure}; return state.opacity === 1 && !state.animating && state; })()`, `${actionTitle} revealed`)
+    assert(hovered.gap - idle.gap >= 20 && hovered.actionX === idle.actionX && hovered.width === idle.width && hovered.pointerEvents === 'auto', `${actionTitle}: the indicator clears the button while the row and action stay put (${JSON.stringify({ idle, hovered })})`)
+    const away = await cdp.evaluate(`({ x: innerWidth - 40, y: 100 })`)
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...away })
+    await until(cdp, `(() => { const state = ${measure}; return state.opacity === 0 && !state.animating && Math.abs(state.gap - ${idle.gap}) < 1; })()`, `${actionTitle} returns to its resting position`, 2000).catch(async (error) => {
+      throw new Error(`${error.message}: ${JSON.stringify(await cdp.evaluate(measure))}`)
+    })
+    await cdp.evaluate(`(${target}).querySelector('[title="${actionTitle}"]').focus()`)
+    await until(cdp, `(() => { const state = ${measure}; return state.opacity === 1 && !state.animating && Math.abs(state.gap - ${hovered.gap}) < 1; })()`, `${actionTitle} revealed with keyboard focus`)
+    await cdp.evaluate('document.activeElement.blur()')
+  }
+  await check(tab, 'Close tab', `row.querySelector('[aria-label^="Asleep"]')`, 9)
+  await cdp.click(`document.querySelector('button[title="Switch workspace"]')`)
+  await until(cdp, row, 'isolated workspace row')
+  await settled(cdp, 'workspace menu open')
+  await check(row, 'Delete workspace', `[...row.querySelectorAll('span')].find(span => span.textContent === 'Isolated')`, 12)
+  pass(reducedMotion ? 'trailing actions with reduced motion' : 'trailing actions', 'indicators use the full row and make room for hover and keyboard actions')
+}
+
 async function offSuite(cdp, label) {
   assert(await cdp.evaluate(`document.documentElement.dataset.vastMotion`) === 'off', `${label}: motion is off`)
   await palette(cdp)
@@ -415,19 +684,104 @@ async function offSuite(cdp, label) {
   pass(label, 'no animations at all, surfaces close instantly, menus, find and tab close work')
 }
 
+async function activeTabCloseSuite(cdp, layout, keyboard) {
+  const activeTab = layout === 'vertical'
+    ? '.vast-tab-active'
+    : layout === 'purist' ? '.purist-tab.is-active' : '.horizontal-tab.is-active'
+  const address = `http://127.0.0.1:${serverPort}/page/0`
+  await cdp.key('t', 'KeyT', 84, CTRL)
+  await until(cdp, `document.querySelector('.address-bar-input') === document.activeElement && document.activeElement.value === '' && document.querySelector('${activeTab}')?.closest('[data-tab-motion-id]')?.dataset.tabMotionId !== 't0'`, 'focused New Tab')
+  await cdp.evaluate(`(() => {
+    const closedId = document.querySelector('${activeTab}').closest('[data-tab-motion-id]').dataset.tabMotionId;
+    const frames = [];
+    window.__newTabClose = { closedId, frames };
+    const sample = () => {
+      const outgoing = document.querySelector('[data-tab-motion-id="' + closedId + '"]');
+      if (!outgoing) {
+        const field = document.querySelector('.address-bar-input');
+        frames.push({
+          selected: [...document.querySelectorAll('${activeTab}')].map((tab) => tab.closest('[data-tab-motion-id]')?.dataset.tabMotionId ?? 'ghost'),
+          address: field.value, focused: field === document.activeElement
+        });
+      }
+      if (frames.length < 12) requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+  })()`)
+  // Aim at the close button once the strip has settled: while the new tab
+  // unfolds, the New tab button is still gliding past where it will be.
+  await until(cdp, `!document.getAnimations().some((animation) => animation.id === 'vast-tab-motion' && animation.playState === 'running')`, 'tab strip settles')
+  if (keyboard) await cdp.key('w', 'KeyW', 87, CTRL)
+  else await cdp.click(`document.querySelector('[data-tab-motion-id="' + window.__newTabClose.closedId + '"] [title="Close tab"]')`)
+  await until(cdp, `window.__newTabClose.frames.length >= 12`, 'tab-close paint frames')
+  const frames = await cdp.evaluate('window.__newTabClose.frames')
+  assert(frames.every((frame) => frame.selected.join() === 't0' && frame.address === address && !frame.focused),
+    `${layout} ${keyboard ? 'Ctrl+W' : 'close button'}: ${JSON.stringify(frames)}`)
+  pass(`${layout} active New Tab close`, 'each frame shows one selected tab and the matching URL without refocusing the address')
+}
+
 async function main() {
   assert(fs.existsSync(path.join(root, 'out', 'renderer', 'index.html')), 'Run npm run build first')
+  const suggestionsOnly = process.argv.includes('--address-suggestions-only')
+  const backdrop = suggestionsOnly ? '<style>html {background: repeating-linear-gradient(90deg,#101010 0 8px,#f0f0f0 8px 16px)}</style>' : ''
   const server = http.createServer((request, response) => {
     response.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' })
-    response.end(`<!doctype html><title>Motion ${request.url}</title><main style="height:3000px">${request.url}</main>`)
+    response.end(`<!doctype html><title>Motion ${request.url}</title>${backdrop}<main style="height:3000px">${request.url}</main>`)
   })
   await new Promise((resolve) => server.listen(serverPort, '127.0.0.1', resolve))
   const template = (await import(pathToFileURL(path.join(root, 'src/shared/constants.ts')).href)).DEFAULT_DATA
+  const { appearanceStyle } = await import(pathToFileURL(path.join(root, 'src/renderer/app/appearance-style.ts')).href)
+  const styleWith = (appearance) => appearanceStyle({
+    ...template.settings,
+    appearance: { ...template.settings.appearance, ...appearance }
+  })
+  const frost = { transparency: 100, glassIntensity: 100, saturation: 145 }
+  const appearanceCases = {
+    opaque: styleWith({ transparency: 0, glassIntensity: 100 }),
+    tinted: styleWith({ transparency: 0, surfaceTintColor: '#2a6bff' }),
+    clear: styleWith({ transparency: 100, glassIntensity: 0 }),
+    frosted: styleWith({ ...frost, blurIntensity: 0 }),
+    backgroundBlur: styleWith({ ...frost, blurIntensity: 100 })
+  }
   try {
-    await withApp(template, {}, standardSuite)
+    if (process.argv.includes('--active-tab-close-only')) {
+      for (const [layout, theme, motionLevel, keyboard] of [
+        ['horizontal', 'dark', 'standard', false], ['horizontal', 'light', 'enhanced', true],
+        ['vertical', 'dim', 'standard', true], ['purist', 'light', 'enhanced', true]
+      ]) {
+        await withApp(template, { layout, theme, motionLevel, tabs: 1 }, (cdp) => activeTabCloseSuite(cdp, layout, keyboard))
+      }
+      return
+    }
+    if (process.argv.includes('--trailing-actions-only')) {
+      for (const reducedMotion of [false, true]) {
+        await withApp(template, { layout: 'horizontal', tabs: 3, isolatedWorkspace: true, reducedMotion }, (cdp) => trailingActionsSuite(cdp, reducedMotion))
+      }
+      return
+    }
+    if (suggestionsOnly) {
+      for (const [layout, theme] of [['vertical', 'dark'], ['horizontal', 'dim'], ['purist', 'light']]) {
+        await withApp(template, { layout, theme }, async (cdp) => {
+          if (layout === 'purist') await compactPuristViewport(cdp)
+          await addressSuggestionsSuite(cdp, layout, theme, appearanceCases, true)
+        })
+      }
+      return
+    }
+    await withApp(template, {}, async (cdp) => {
+      await addressSuggestionsSuite(cdp, 'vertical', 'dark', appearanceCases)
+      await standardSuite(cdp)
+    })
     await withApp(template, { sidePanelMode: 'overlay' }, overlayPanelSuite)
-    await withApp(template, { layout: 'horizontal', motionLevel: 'standard' }, (cdp) => workspaceMenuSuite(cdp, 'horizontal'))
-    await withApp(template, { layout: 'purist', motionLevel: 'enhanced' }, (cdp) => workspaceMenuSuite(cdp, 'purist'))
+    for (const [layout, motionLevel] of [['horizontal', 'standard'], ['purist', 'enhanced']]) {
+      const theme = layout === 'purist' ? 'light' : 'dim'
+      await withApp(template, { layout, motionLevel, theme }, async (cdp) => {
+        if (layout === 'purist') await compactPuristViewport(cdp)
+        await addressSuggestionsSuite(cdp, layout, theme, appearanceCases)
+        if (layout === 'purist') await cdp.send('Emulation.clearDeviceMetricsOverride')
+        await workspaceMenuSuite(cdp, layout)
+      })
+    }
     await withApp(template, { animations: false, motionLevel: 'enhanced' }, (cdp) => offSuite(cdp, 'motion Off'))
     await withApp(template, { reducedMotion: true, motionLevel: 'enhanced' }, (cdp) => offSuite(cdp, 'prefers-reduced-motion'))
   } finally {

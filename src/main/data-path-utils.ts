@@ -1,6 +1,8 @@
 import { copyFile, lstat, mkdir, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
+import { atomicWriteJson } from './atomic-file.ts'
+import { isNativeProfileArtifact } from '../shared/profile-files.ts'
 
 export interface DataRootValidationContext {
   currentDataRoot: string
@@ -71,12 +73,7 @@ export async function readConfiguredDataRoot(configRoot: string): Promise<string
 }
 
 export async function writeConfiguredDataRoot(configRoot: string, customDataRoot: string): Promise<void> {
-  await mkdir(configRoot, { recursive: true })
-  await writeFile(
-    dataPathConfigFile(configRoot),
-    `${JSON.stringify({ customDataRoot: resolve(customDataRoot), updatedAt: Date.now() }, null, 2)}\n`,
-    'utf8'
-  )
+  await atomicWriteJson(dataPathConfigFile(configRoot), { customDataRoot: resolve(customDataRoot), updatedAt: Date.now() })
 }
 
 export async function clearConfiguredDataRoot(configRoot: string): Promise<void> {
@@ -160,6 +157,7 @@ async function copyDirectoryContents(sourceRoot: string, targetRoot: string, rep
   for (const entry of entries) {
     const relativePath = relativeRoot ? join(relativeRoot, entry) : entry
     const normalized = normalizeArchivePath(relativePath)
+    if (isNativeProfileArtifact(normalized)) continue
     if (shouldSkipDataFile(relativePath)) {
       const sourcePath = join(sourceRoot, relativePath)
       const info = await lstat(sourcePath).catch(() => undefined)

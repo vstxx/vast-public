@@ -2,12 +2,17 @@ import { ChevronsLeft, ChevronsRight, Plus, Search } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { playEnter } from '../../lib/motion'
 import { useBrowserStore, selectActiveWorkspace } from '../../store/browser-store'
-import { BrandMark } from '../ui/BrandMark'
 import { IconButton } from '../ui/IconButton'
 import { WorkspaceSwitcher } from '../workspaces/WorkspaceSwitcher'
 import { TabRow } from './TabRow'
+import { useExternalTabDrop } from '../../lib/use-external-tab-drop'
+import { useTabReorderDrop } from '../../lib/use-tab-reorder-drop'
+
+// One outlined field surface shared by the command search and its collapse button.
+const SIDEBAR_FIELD = 'h-9 rounded-control border border-white/8 bg-white/[0.035] text-vast-soft shadow-[inset_0_1px_0_rgba(255,255,255,0.025)] transition hover:border-white/14 hover:bg-white/6.5 hover:text-white focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-white/40'
 
 export function Sidebar({ forcedCollapsed = false, onManualExpand }: { forcedCollapsed?: boolean; onManualExpand?: () => void }): JSX.Element {
+  const externalDrop = useExternalTabDrop<HTMLElement>()
   const workspace = useBrowserStore(selectActiveWorkspace)
   const tabs = useBrowserStore((state) => state.tabs)
   const sidebarDensity = useBrowserStore((state) => state.settings.sidebarDensity)
@@ -28,6 +33,7 @@ export function Sidebar({ forcedCollapsed = false, onManualExpand }: { forcedCol
   const compactDensity = sidebarDensity === 'compact'
   const asideRef = useRef<HTMLElement | null>(null)
   const tabsListRef = useRef<HTMLDivElement | null>(null)
+  const reorderDrop = useTabReorderDrop(tabsListRef, 'y')
   const [compactContents, setCompactContents] = useState(sidebarCollapsed)
   const showCompactContents = sidebarCollapsed || compactContents
   const tabLayoutKey = useMemo(
@@ -107,38 +113,38 @@ export function Sidebar({ forcedCollapsed = false, onManualExpand }: { forcedCol
     <aside
       ref={asideRef}
       data-tab-sidebar
+      {...externalDrop}
       className={`drag relative flex min-h-0 shrink-0 flex-col border-r border-white/8 bg-[#090909]/88 text-white backdrop-blur-2xl transition-[width] duration-(--vast-motion-sidebar) ease-smooth ${
         sidebarCollapsed ? 'w-16' : compactDensity ? 'w-[220px]' : 'w-[248px]'
       }`}
       data-sidebar-content={showCompactContents ? 'compact' : 'expanded'}
     >
-      <div data-sidebar-part className={`no-drag flex items-center justify-between overflow-hidden px-4 ${compactDensity ? 'h-[58px]' : 'h-[72px]'}`}>
-        <BrandMark compact={showCompactContents} />
-        {!showCompactContents && (
-          <IconButton tooltip="Collapse sidebar" onClick={() => setSidebarCollapsed(true)}>
-            <ChevronsLeft className="h-4 w-4" />
-          </IconButton>
-        )}
-      </div>
-      {showCompactContents && (
-        <div className="no-drag flex w-16 shrink-0 justify-center pb-2">
+      {/* No brand row: the command search opens the sidebar, with a small collapse button beside it. */}
+      {showCompactContents ? (
+        <div data-sidebar-part className="vertical-sidebar-top no-drag flex w-16 shrink-0 justify-center pb-2 pt-4">
           <IconButton className="sidebar-tile" tooltip="Expand sidebar" onClick={() => { onManualExpand?.(); setSidebarCollapsed(false) }}>
             <ChevronsRight className="h-4 w-4" />
           </IconButton>
         </div>
-      )}
-
-      {/* The side panel is toggled from the address bar in every layout. */}
-      {!showCompactContents && (
-        <div data-sidebar-part className={`no-drag flex items-center gap-2 px-4 ${compactDensity ? 'pb-2' : 'pb-3'}`}>
+      ) : (
+        <div data-sidebar-part className={`vertical-sidebar-top no-drag flex items-center gap-2 px-4 pt-4 ${compactDensity ? 'pb-2' : 'pb-3'}`}>
           <button
             type="button"
             onClick={() => setCommandPaletteOpen(true)}
-            className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-control border border-white/6 bg-white/[0.035] px-3 text-left text-[12px] text-vast-soft shadow-[inset_0_1px_0_rgba(255,255,255,0.025)] transition hover:border-white/12 hover:bg-white/6.5 hover:text-white"
+            className={`${SIDEBAR_FIELD} flex min-w-0 flex-1 items-center gap-2 px-3 text-left text-[12px]`}
           >
             <Search className="h-3.5 w-3.5" />
             <span className="min-w-0 flex-1 truncate">Command...</span>
             <kbd className="rounded-control border border-white/6 bg-black/20 px-1.5 py-0.5 text-[10px] text-vast-soft">⌘K</kbd>
+          </button>
+          <button
+            type="button"
+            title="Collapse sidebar"
+            aria-label="Collapse sidebar"
+            onClick={() => setSidebarCollapsed(true)}
+            className={`${SIDEBAR_FIELD} grid w-9 shrink-0 place-items-center`}
+          >
+            <ChevronsLeft className="h-3.5 w-3.5" />
           </button>
         </div>
       )}
@@ -150,7 +156,16 @@ export function Sidebar({ forcedCollapsed = false, onManualExpand }: { forcedCol
       {/* The 10px scrollbar gutter is reserved inside the right padding, so tab
           rows are exactly as wide as the workspace rows above. */}
       <div data-sidebar-part className={`no-drag min-h-0 flex-1 overflow-y-auto ${showCompactContents ? 'vertical-tabs-scroll-compact w-16 shrink-0 px-2' : 'pl-4 pr-1.5'} pb-4`}>
-        <div ref={tabsListRef} className="space-y-1" data-testid="vertical-tabs-list">
+        <div
+          ref={tabsListRef}
+          onDragOver={reorderDrop.onDragOver}
+          onDragLeave={reorderDrop.onDragLeave}
+          onDrop={reorderDrop.onDrop}
+          className="relative space-y-1"
+          data-testid="vertical-tabs-list"
+        >
+          {/* First child: space-y spacing only applies between later siblings. */}
+          <div ref={reorderDrop.indicatorRef} aria-hidden="true" className="tab-drop-indicator" data-axis="y" />
           {pinnedTabs.map((tab) => (
             <TabRow key={tab.id} tab={tab} active={tab.id === workspace?.activeTabId} compact={showCompactContents} layoutKey={tabLayoutKey} />
           ))}

@@ -1,7 +1,7 @@
 ﻿{
     "productName":  "Vast",
-    "targetVersion":  "0.6.0",
-    "payloadPath":  "..\\Vast-0.6.0\\win-unpacked",
+    "targetVersion":  "1.1.0",
+    "payloadPath":  "..\\Vast-1.1.0\\win-unpacked",
     "processNames":  [
                          "Vast"
                      ],
@@ -22,6 +22,7 @@
                       ],
     "criticalUserDataItems":  [
                                   "vast-data.json",
+                                  "ProfileStorage",
                                   "integrations.json",
                                   "vast-network-devices.json",
                                   "Local State",

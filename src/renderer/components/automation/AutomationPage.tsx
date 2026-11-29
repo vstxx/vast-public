@@ -1,4 +1,4 @@
-import { Copy, GripVertical, Play, Plus, Search, ShieldAlert, Sparkles, Square, TestTube2, Trash2 } from 'lucide-react'
+import { Copy, GripVertical, Info, Play, Plus, Search, Sparkles, Square, Trash2, X } from 'lucide-react'
 import { useDeferredValue, useMemo, useState } from 'react'
 import type { MacroAction, MacroActionType, MacroTriggerType } from '../../../shared/types'
 import { INTERNAL_AUTOMATION_URL, INTERNAL_DIAGNOSTICS_URL, INTERNAL_NEW_TAB_URL, INTERNAL_NOTES_URL, INTERNAL_SESSION_TIMELINE_URL } from '../../../shared/constants'
@@ -32,20 +32,27 @@ const triggerOptions: Array<{ value: MacroTriggerType; label: string }> = [
   { value: 'time', label: 'Timed (not active in safe mode)' }
 ]
 
+function triggerShortLabel(trigger: MacroTriggerType): string {
+  return (triggerOptions.find((option) => option.value === trigger)?.label ?? trigger).replace(/ \(.*\)$/, '')
+}
+
 function AutomationSelect<T extends string>({
   label,
   value,
   options,
-  onChange
+  onChange,
+  hideLabel = false
 }: {
   label: string
   value: T
   options: Array<{ value: T; label: string }>
   onChange: (value: T) => void
+  /** In a list of steps the label would repeat on every row; it stays for screen readers. */
+  hideLabel?: boolean
 }): JSX.Element {
   return (
     <div className="settings-select-label grid content-start gap-2 text-sm font-semibold">
-      <span className="leading-5">{label}</span>
+      {!hideLabel && <span className="leading-5">{label}</span>}
       <VastSelect
         value={value}
         options={options}
@@ -130,6 +137,11 @@ export function AutomationPage(): JSX.Element {
     updateMacro(selected.id, { actions })
   }
 
+  const removeMacro = async (): Promise<void> => {
+    if (!selected) return
+    if (await confirm(`Delete “${selected.name}”?`, 'Its steps and activity are removed.', 'Delete')) deleteMacro(selected.id)
+  }
+
   const runMacro = async (dryRun = false): Promise<void> => {
     if (!selected || runningId) return
     if (selected.actions.length > 25) {
@@ -152,72 +164,73 @@ export function AutomationPage(): JSX.Element {
     setStatusMessage(result.message)
   }
 
+  const permissions = selected ? macroPermissionSummary(selected.actions) : []
+  const selectedLogs = selected ? logs.filter((log) => log.macroId === selected.id).slice(0, 8) : []
+
   return (
     <div className="labs-page-surface h-full overflow-y-auto overflow-x-hidden bg-[#070707] p-6 text-white" data-testid="automation-page">
-      <div className="mx-auto grid max-w-7xl gap-5 xl:grid-cols-[360px_minmax(0,1fr)]">
-        <section className="vast-glass-panel rounded-panel p-5">
-          <div className="mb-5 flex items-center justify-between gap-3">
-            <h1 className="text-3xl font-semibold">Automation</h1>
-            <button type="button" onClick={addMacro} className="vast-button vast-button--primary vast-button--md h-11 w-11 justify-center rounded-card px-0" title="Create macro">
-              <Plus className="h-5 w-5" />
+      <div className="mx-auto grid max-w-7xl gap-5 xl:grid-cols-[320px_minmax(0,1fr)]">
+        <section className="vast-glass-panel rounded-panel p-4">
+          <div className="mb-4 flex items-center justify-between gap-3 px-1">
+            <h1 className="text-2xl font-semibold tracking-tight">Automation</h1>
+            <button type="button" onClick={addMacro} className="vast-icon-button vast-icon-button--quiet grid h-9 w-9 place-items-center rounded-control" title="Create macro" aria-label="Create macro">
+              <Plus className="h-[18px] w-[18px]" />
             </button>
           </div>
-          <div className="relative mb-3">
+          <div className="relative mb-2">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-vast-soft" />
-            <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search macros" className="h-11 w-full rounded-card border border-white/10 bg-black/20 pl-10 pr-3 text-sm text-white outline-hidden focus:border-vast-cyan/35" />
+            <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search macros" className="automation-search h-10 w-full rounded-card border border-white/10 bg-black/20 pl-10 pr-3 text-sm text-white outline-hidden focus:border-vast-cyan/35" />
           </div>
-          <div className="space-y-2">
+          <div className="space-y-0.5">
             {filtered.map((macro) => (
-              <button key={macro.id} type="button" onClick={() => setSelectedId(macro.id)} className={`w-full rounded-card p-3 text-left transition ${selected?.id === macro.id ? 'bg-white/10' : 'hover:bg-white/5.5'}`}>
-                <div className="flex items-center gap-3">
-                  <span className="grid h-10 w-10 place-items-center rounded-card" style={{ backgroundColor: `${macro.color}22`, color: macro.color }}>
-                    <Sparkles className="h-4 w-4" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm font-semibold">{macro.name}</div>
-                    <div className="truncate text-xs text-vast-soft">{macro.actions.length} actions - {macro.trigger}</div>
-                  </div>
-                  <span className={`h-2.5 w-2.5 vast-geometry-circle ${macro.enabled ? 'bg-emerald-300' : 'bg-white/25'}`} />
-                </div>
+              <button key={macro.id} type="button" onClick={() => setSelectedId(macro.id)} className={`flex w-full items-center gap-3 rounded-card px-3 py-2.5 text-left transition-colors ${selected?.id === macro.id ? 'bg-white/8' : 'hover:bg-white/4'}`}>
+                <span className="h-2 w-2 shrink-0 vast-geometry-circle" style={{ backgroundColor: macro.color }} aria-hidden="true" />
+                <span className="min-w-0 flex-1">
+                  <span className={`block truncate text-sm font-medium ${macro.enabled ? 'text-white' : 'text-vast-soft'}`}>{macro.name}</span>
+                  <span className="block truncate text-xs text-vast-soft">{macro.actions.length} {macro.actions.length === 1 ? 'action' : 'actions'} · {triggerShortLabel(macro.trigger)}{macro.enabled ? '' : ' · Off'}</span>
+                </span>
               </button>
             ))}
-            {filtered.length === 0 && <div className="rounded-panel border border-dashed border-white/10 p-8 text-center text-sm text-vast-soft">No macros match this search.</div>}
+            {filtered.length === 0 && macros.length > 0 && <div className="p-8 text-center text-sm text-vast-soft">No macros match this search.</div>}
           </div>
         </section>
 
-        <section className="vast-glass-panel min-h-[720px] rounded-panel p-5">
+        <section className="vast-glass-panel min-h-[720px] rounded-panel p-6">
           {selected ? (
-            <div className="space-y-5">
-              <div className="border-b border-white/10 pb-5">
-                <div className="grid min-w-0 gap-3">
-                  <input value={selected.name} onChange={(event) => updateMacro(selected.id, { name: event.target.value })} className="bg-transparent text-3xl font-semibold text-white outline-hidden" data-testid="macro-name-input" />
-                  <textarea value={selected.description} onChange={(event) => updateMacro(selected.id, { description: event.target.value })} rows={2} className="resize-none rounded-card border border-white/10 bg-black/20 p-3 text-sm leading-6 text-vast-soft outline-hidden focus:border-vast-cyan/35" />
+            <div>
+              <div className="flex items-start gap-4">
+                <div className="min-w-0 flex-1">
+                  <input value={selected.name} onChange={(event) => updateMacro(selected.id, { name: event.target.value })} aria-label="Macro name" className="automation-title" data-testid="macro-name-input" />
+                  <textarea value={selected.description} onChange={(event) => updateMacro(selected.id, { description: event.target.value })} rows={1} placeholder="Add a description" aria-label="Description" className="automation-description" />
                 </div>
-                <div className="mt-3 grid grid-cols-4 gap-2" data-testid="automation-primary-actions">
+                <label className="mt-2 flex shrink-0 items-center gap-2.5 text-sm text-vast-soft">
+                  {selected.enabled ? 'On' : 'Off'}
+                  <input type="checkbox" role="switch" className="settings-switch" aria-label="Macro enabled" checked={selected.enabled} onChange={(event) => updateMacro(selected.id, { enabled: event.target.checked })} />
+                </label>
+              </div>
+
+              <div className="mt-5 flex flex-wrap items-center gap-2">
+                <div className="grid w-full grid-cols-2 gap-2 sm:w-64" data-testid="automation-primary-actions">
                   <button type="button" onClick={() => void runMacro(false)} disabled={Boolean(runningId)} className="vast-button vast-button--primary vast-button--sm min-w-0 justify-center px-2 disabled:opacity-50" data-testid="macro-run-button"><Play className="h-4 w-4" />{runningId ? 'Running…' : 'Run'}</button>
-                  <button type="button" onClick={() => void runMacro(true)} disabled={Boolean(runningId)} className="vast-button vast-button--secondary vast-button--sm min-w-0 justify-center px-2"><TestTube2 className="h-4 w-4" />Dry run</button>
-                  <button type="button" onClick={() => duplicateMacro(selected.id)} className="vast-button vast-button--secondary vast-button--sm min-w-0 justify-center px-2"><Copy className="h-4 w-4" />Duplicate</button>
-                  <button type="button" onClick={() => deleteMacro(selected.id)} className="vast-button vast-button--danger vast-button--sm min-w-0 justify-center px-2"><Trash2 className="h-4 w-4" />Delete</button>
+                  <button type="button" onClick={() => void runMacro(true)} disabled={Boolean(runningId)} className="vast-button vast-button--secondary vast-button--sm min-w-0 justify-center px-2">Dry run</button>
                 </div>
-                {runningId === selected.id && <button type="button" onClick={() => runtime.stopMacro(selected.id)} className="vast-button vast-button--danger vast-button--sm mt-2 w-full justify-center"><Square className="h-4 w-4" />Emergency stop</button>}
-              </div>
-
-              <div className="rounded-card border border-vast-amber/20 bg-vast-amber/6 p-4">
-                <div className="flex items-start gap-3">
-                  <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-vast-amber" />
-                  <div>
-                    <div className="text-sm font-semibold">Permission preview</div>
-                    <div className="mt-2 flex flex-wrap gap-2">
-                      {macroPermissionSummary(selected.actions).map((permission) => <span key={permission} className="rounded-control border border-white/10 bg-black/20 px-2.5 py-1 text-xs text-vast-soft">{permission}</span>)}
-                      {macroPermissionSummary(selected.actions).length === 0 && <span className="text-xs text-vast-soft">No persistent changes.</span>}
-                    </div>
-                    <div className="mt-2 text-xs leading-5 text-vast-soft">Authentication and payment pages are blocked unless you approve that exact manual run. Every run is limited to 25 actions and 30 seconds.</div>
-                  </div>
+                {runningId === selected.id && <button type="button" onClick={() => runtime.stopMacro(selected.id)} className="vast-button vast-button--danger vast-button--sm justify-center"><Square className="h-4 w-4" />Stop</button>}
+                <div className="ml-auto flex items-center gap-1">
+                  <button type="button" onClick={() => duplicateMacro(selected.id)} className="vast-icon-button vast-icon-button--quiet grid h-9 w-9 place-items-center rounded-control" title="Duplicate" aria-label="Duplicate macro"><Copy className="h-4 w-4" /></button>
+                  <button type="button" onClick={() => void removeMacro()} className="automation-delete vast-icon-button vast-icon-button--quiet grid h-9 w-9 place-items-center rounded-control" title="Delete" aria-label="Delete macro"><Trash2 className="h-4 w-4" /></button>
                 </div>
               </div>
-              {statusMessage && <div className="rounded-card border border-white/10 bg-white/4.5 px-4 py-3 text-sm text-vast-soft">{statusMessage}</div>}
+              {statusMessage && <p className="mt-3 text-sm text-vast-soft" role="status">{statusMessage}</p>}
 
-              <div className="grid items-end gap-3 md:grid-cols-3">
+              <p className="mt-5 flex items-start gap-2 text-sm">
+                <span className="shrink-0 text-vast-soft">Can</span>
+                <span className="min-w-0 flex-1 text-white/85">{permissions.length > 0 ? permissions.join(' · ') : 'Make no lasting changes'}</span>
+                <span className="shrink-0 text-vast-soft" title="Sign-in and payment pages are blocked unless you approve that run. Each run stops after 25 actions or 30 seconds." aria-label="Limits: sign-in and payment pages need your approval; each run stops after 25 actions or 30 seconds.">
+                  <Info className="h-4 w-4" />
+                </span>
+              </p>
+
+              <div className="mt-5 grid items-end justify-start gap-4 border-t border-white/8 pt-5 sm:grid-cols-[minmax(0,22rem)_auto]">
                 <AutomationSelect
                   label="Trigger"
                   value={selected.trigger}
@@ -226,27 +239,18 @@ export function AutomationPage(): JSX.Element {
                 />
                 <label className="grid content-start gap-2 text-sm font-semibold">
                   <span className="leading-5">Color</span>
-                  <span className="flex h-11 items-center rounded-card border border-white/10 bg-white/4.5 px-3">
-                    <input className="h-7 w-full cursor-pointer rounded-control bg-transparent" type="color" value={selected.color} onChange={(event) => updateMacro(selected.id, { color: event.target.value })} />
-                  </span>
-                </label>
-                <label className="grid content-start gap-2 text-sm font-semibold">
-                  <span className="leading-5">Enabled</span>
-                  <span className="flex h-11 items-center justify-between rounded-card border border-white/10 bg-white/4.5 px-4">
-                    <span className="text-xs font-medium text-vast-soft">Macro active</span>
-                    <input type="checkbox" checked={selected.enabled} onChange={(event) => updateMacro(selected.id, { enabled: event.target.checked })} />
-                  </span>
+                  <input className="automation-color" type="color" value={selected.color} onChange={(event) => updateMacro(selected.id, { color: event.target.value })} aria-label="Macro color" />
                 </label>
               </div>
 
-              <div>
-                <div className="mb-3 flex items-center justify-between">
-                  <h2 className="text-lg font-semibold">Actions</h2>
-                  <button type="button" onClick={() => updateMacro(selected.id, { actions: [...selected.actions, defaultAction()] })} className="vast-button vast-button--secondary vast-button--sm"><Plus className="h-4 w-4" />Add action</button>
+              <div className="mt-7">
+                <div className="mb-1 flex items-center justify-between">
+                  <h2 className="text-[15px] font-semibold tracking-tight">Actions</h2>
+                  <button type="button" onClick={() => updateMacro(selected.id, { actions: [...selected.actions, defaultAction()] })} className="vast-button vast-button--quiet vast-button--xs"><Plus className="h-3.5 w-3.5" />Add action</button>
                 </div>
-                <div className="space-y-3">
+                <ol className="divide-y divide-white/6">
                   {selected.actions.map((action, index) => (
-                    <div
+                    <li
                       key={action.id}
                       draggable
                       onDragStart={() => setDragActionId(action.id)}
@@ -256,28 +260,27 @@ export function AutomationPage(): JSX.Element {
                         if (dragActionId) moveAction(dragActionId, action.id)
                         setDragActionId(null)
                       }}
-                      className={`rounded-panel border bg-black/18 p-4 transition ${dragActionId === action.id ? 'border-vast-cyan/40 opacity-60' : 'border-white/10'}`}
+                      className={`automation-step group flex items-center gap-3 py-3 transition-opacity ${dragActionId === action.id ? 'opacity-50' : ''}`}
                     >
-                      <div className="mb-3 flex items-center justify-between gap-3">
-                        <div className="flex cursor-grab items-center gap-2 text-xs font-semibold uppercase tracking-[0.16em] text-vast-soft"><GripVertical className="h-4 w-4" />Step {index + 1}</div>
-                        <button type="button" onClick={() => removeAction(action.id)} className="vast-button vast-button--quiet vast-button--xs text-xs">Remove</button>
-                      </div>
-                      <div className="grid gap-3 md:grid-cols-2">
+                      <span className="automation-step__index" aria-hidden="true">
+                        <span className="group-hover:hidden">{index + 1}</span>
+                        <GripVertical className="hidden h-4 w-4 cursor-grab group-hover:block" />
+                      </span>
+                      <div className="grid min-w-0 flex-1 gap-3 md:grid-cols-2">
                         <AutomationSelect
-                          label="Action"
+                          label={`Step ${index + 1} action`}
+                          hideLabel
                           value={action.type}
                           options={actionTypes}
                           onChange={(type) => updateAction(action.id, defaultAction(type))}
                         />
                         {(action.type === 'open-url-new-tab' || action.type === 'open-url-current') && (
-                          <label>
-                            <span>URL</span>
-                            <input value={action.url ?? ''} onChange={(event) => updateAction(action.id, { url: event.target.value })} placeholder="https://example.com" />
-                          </label>
+                          <input className="automation-field" aria-label={`Step ${index + 1} URL`} value={action.url ?? ''} onChange={(event) => updateAction(action.id, { url: event.target.value })} placeholder="https://example.com" />
                         )}
                         {action.type === 'open-internal-page' && (
                           <AutomationSelect
-                            label="Internal page"
+                            hideLabel
+                            label="Page"
                             value={action.internalUrl ?? INTERNAL_NEW_TAB_URL}
                             options={[
                               { value: INTERNAL_NEW_TAB_URL, label: 'New tab' },
@@ -291,6 +294,7 @@ export function AutomationPage(): JSX.Element {
                         )}
                         {action.type === 'switch-workspace' && (
                           <AutomationSelect
+                            hideLabel
                             label="Workspace"
                             value={action.workspaceId ?? ''}
                             options={[
@@ -302,32 +306,35 @@ export function AutomationPage(): JSX.Element {
                         )}
                         {action.type === 'create-note' && (
                           <>
-                            <label><span>Note title</span><input value={action.noteTitle ?? ''} onChange={(event) => updateAction(action.id, { noteTitle: event.target.value })} /></label>
-                            <label><span>Note body</span><input value={action.noteBody ?? ''} onChange={(event) => updateAction(action.id, { noteBody: event.target.value })} /></label>
+                            <input className="automation-field" aria-label="Note title" placeholder="Note title" value={action.noteTitle ?? ''} onChange={(event) => updateAction(action.id, { noteTitle: event.target.value })} />
+                            <input className="automation-field md:col-start-2" aria-label="Note text" placeholder="Note text" value={action.noteBody ?? ''} onChange={(event) => updateAction(action.id, { noteBody: event.target.value })} />
                           </>
                         )}
                       </div>
-                    </div>
+                      <button type="button" onClick={() => removeAction(action.id)} className="vast-icon-button vast-icon-button--quiet grid h-8 w-8 shrink-0 place-items-center rounded-control opacity-60 transition-opacity group-hover:opacity-100" title="Remove step" aria-label={`Remove step ${index + 1}`}><X className="h-4 w-4" /></button>
+                    </li>
                   ))}
-                </div>
+                </ol>
               </div>
 
-              <div>
-                <h2 className="mb-3 text-lg font-semibold">Activity</h2>
-                <div className="space-y-2">
-                  {logs.filter((log) => log.macroId === selected.id).slice(0, 8).map((log) => (
-                    <div key={log.id} className="rounded-card border border-white/10 bg-white/[0.035] p-3 text-sm">
-                      <div className="flex justify-between gap-3"><span className={log.status === 'success' ? 'text-emerald-300' : 'text-vast-amber'}>{log.status}</span><span className="text-xs text-vast-soft">{formatRelativeTime(log.ranAt)}</span></div>
-                      <div className="mt-1 text-vast-soft">{log.message}</div>
-                    </div>
-                  ))}
-                  {!logs.some((log) => log.macroId === selected.id) && <div className="rounded-card border border-dashed border-white/10 p-5 text-sm text-vast-soft">Run this macro to see local activity here.</div>}
+              {selectedLogs.length > 0 && (
+                <div className="mt-7">
+                  <h2 className="mb-1 text-[15px] font-semibold tracking-tight">Activity</h2>
+                  <ul className="divide-y divide-white/6 text-sm">
+                    {selectedLogs.map((log) => (
+                      <li key={log.id} className="flex items-baseline gap-3 py-2.5">
+                        <span className={`shrink-0 ${log.status === 'success' ? 'text-emerald-300' : 'text-amber-200'}`}>{log.status === 'success' ? 'Done' : log.status}</span>
+                        <span className="min-w-0 flex-1 truncate text-vast-soft">{log.message}</span>
+                        <span className="shrink-0 text-xs text-vast-soft">{formatRelativeTime(log.ranAt)}</span>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
-              </div>
+              )}
             </div>
           ) : (
             <div className="grid h-full place-items-center text-center">
-              <div><Sparkles className="mx-auto mb-4 h-10 w-10 text-vast-cyan" /><div className="text-xl font-semibold">No macros yet</div><button type="button" onClick={addMacro} className="vast-button vast-button--primary vast-button--md mt-4 justify-center rounded-card">Create macro</button></div>
+              <div><Sparkles className="mx-auto h-6 w-6 text-vast-soft" /><div className="mt-3 text-lg font-semibold tracking-tight">No macros yet</div><button type="button" onClick={addMacro} className="vast-button vast-button--primary vast-button--sm mt-4 justify-center">Create macro</button></div>
             </div>
           )}
         </section>

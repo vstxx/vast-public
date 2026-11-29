@@ -1,6 +1,6 @@
 # Vast Data Migration And Storage
 
-This note documents the current 0.2.7 storage model, export/import behavior, and custom data directory support.
+This note documents profile storage, export and import, and custom data directories.
 
 ## Authoritative Data Root
 
@@ -21,7 +21,8 @@ The custom root is read before the app is ready and applied with `app.setPath('u
 
 Vast-owned data under the data root includes:
 
-- `vast-data.json`: workspaces, tabs, tab groups, bookmarks, history, downloads metadata, notes, reading list, site memory, macros, macro logs, session snapshots, recent commands, settings, Labs state, shortcuts, permissions, reader settings, spoofing settings, and UI preferences.
+- `ProfileStorage/profile.sqlite` and its SQLite sidecars hold live Vast profile data. The Rust helper owns a single writer and commits revisioned changes with WAL and full synchronization.
+- `vast-data.json` is the portable compatibility snapshot. Vast refreshes it during migration, full export, history clearing, and graceful shutdown. Ordinary saves write only changed records, settings, and order information to SQLite.
 - `storage-backups/`: rolling/manual/pre-restore storage JSON backups.
 - `vast-network-devices.json`: remembered local Network Devices aliases, cache, and logs.
 - `integrations.json`: optional local integration credentials/config if the user created it.
@@ -31,7 +32,9 @@ Vast-owned data under the data root includes:
 
 Updater scratch/log data lives under `%LOCALAPPDATA%\Vast\UpdaterDownloads` and `%LOCALAPPDATA%\Vast\UpdaterLogs`; it is not part of normal profile migration.
 
-The current JSON schema is version 8. Migration begins with the current default shape and overlays the entire existing profile before validation, so new fields are additive. Existing workspaces, tabs, notes, bookmarks, macros, quick links, Labs choices, sidebar state, and startup-volume preference are retained. The clean single-workspace defaults apply only when no valid profile data exists.
+The portable JSON schema is version 9. On first open, Vast validates the existing JSON profile, migrates it in one SQLite transaction, and retains a portable checkpoint. Subsequent launches read SQLite. The renderer receives startup-critical data first and loads notes, macro logs, and session snapshots after the shell starts. Saves preserve main-owned downloads and permission decisions and check the import generation before committing.
+
+An older Vast build reads the last portable checkpoint. Edits made by that build require a new export and import to carry them into an existing SQLite profile. Keep the live data root on a filesystem that supports SQLite WAL.
 
 ## Full Export
 
@@ -41,7 +44,9 @@ Settings -> Data -> Export all Vast data writes a `.vastbackup` file. The archiv
 - `README.md` with human-readable migration notes.
 - `data/` with exportable Vast profile files.
 
-The export includes Vast JSON storage, backups, notes, tabs/session/workspaces, bookmarks, history, reading list, settings, Labs state, local feature data, and browser profile state where present.
+The export includes a current portable JSON snapshot, recovery backups, and browser profile state where present. SQLite files stay in the live profile. An imported archive initializes a fresh database from its verified JSON snapshot.
+
+Vast starts its bundled Rust backup helper on demand. The helper streams ZIP compression and integrity checks from staged files. Settings shows progress and allows cancellation before the finished archive replaces the destination.
 
 New exports exclude the deprecated `license-cache.json` and `license-device.json` files. Older archives that declare those entries still receive full ZIP, checksum, and manifest verification during import, but the two files are intentionally not restored.
 
@@ -53,6 +58,8 @@ Settings -> Data -> Import Vast data validates the `.vastbackup` manifest, creat
 
 The current profile is not deleted during import. This avoids overwriting locked Chromium files while the app is running and provides rollback by keeping the previous root plus the pre-import backup.
 
+Restore streams and verifies each file in a staging directory on the destination volume. Vast activates the imported directory only after verification succeeds and updates the profile location atomically.
+
 ## Changing Data Directory
 
 Settings -> Data -> Change Vast data directory:
@@ -60,7 +67,7 @@ Settings -> Data -> Change Vast data directory:
 - asks the user for a target directory,
 - rejects unsafe targets such as filesystem roots, Windows system directories, Program Files, the app install directory, or folders inside the active data root,
 - creates a full backup,
-- copies the current data root while skipping volatile caches,
+- copies the current data root with a fresh JSON snapshot and skips volatile caches and SQLite files,
 - writes `data-root.json` under the current channel's configuration root,
 - restarts Vast.
 
@@ -78,7 +85,7 @@ Website session continuity is handled explicitly:
 - Missing stores such as cookies, local storage, IndexedDB, service workers, and workspace partitions are copied without overwriting stores already created in the target partition.
 - If both old and new cookie stores contain data, missing cookies are merged through Electron's cookie API and current target cookies win.
 - Before an in-app update restart, every known persistent session flushes DOM storage and its cookie store. An updater restart does not run the optional clear-on-exit privacy cleanup.
-- Standalone updater backups treat both the default Chromium stores and `Partitions/` as critical profile data.
+- Standalone updater backups treat `ProfileStorage/`, the default Chromium stores, and `Partitions/` as critical profile data.
 - The updater addresses its pre-update backup and copy operations through `\\?\` extended-length paths, so profiles nested deeper than the classic 260-character Windows path limit are backed up and restored correctly.
 
 ## Machine-Bound And Sensitive Data

@@ -22,7 +22,6 @@ const releaseChannel = String(process.env.VAST_RELEASE_CHANNEL ?? 'dev').trim() 
 const distributionChannel = String(process.env.VAST_DISTRIBUTION_CHANNEL ?? 'direct').trim() || 'direct'
 const privateBuild = flag('VAST_PRIVATE_BUILD', true)
 const updateEnabled = flag('VAST_UPDATE_ENABLED', false)
-const obfuscationEnabled = flag('VAST_OBFUSCATE', false)
 const releaseRepo = String(process.env.VAST_RELEASE_REPO ?? 'vstxx/vast-public').trim() || 'vstxx/vast-public'
 const sourceCommit = String(process.env.VAST_RELEASE_COMMIT ?? '').trim().toLowerCase()
 const publicDistribution = (releaseChannel === 'beta' || releaseChannel === 'stable') && !privateBuild
@@ -76,7 +75,6 @@ if (publicDistribution) {
     distributionChannel === 'microsoft-store' ? !updateEnabled : updateEnabled,
     `public ${releaseChannel} ${distributionChannel} metadata requires VAST_UPDATE_ENABLED=${distributionChannel === 'microsoft-store' ? '0' : '1'}`
   )
-  requireConfig(obfuscationEnabled, `public ${releaseChannel} release metadata requires VAST_OBFUSCATE=1`)
   requireConfig(releaseRepo === 'vstxx/vast-public', `public ${releaseChannel} release metadata requires VAST_RELEASE_REPO=vstxx/vast-public`)
   requireConfig(/^[a-f0-9]{40}$/.test(sourceCommit), `public ${releaseChannel} release metadata requires a full VAST_RELEASE_COMMIT SHA`)
   if (publicUnsignedRelease) {
@@ -109,7 +107,7 @@ const metadata = {
     keyId: relayKeyId
   },
   updateEnabled,
-  obfuscationEnabled,
+
   releaseRepo,
   sourceCommit,
   extensionCompatibilityRuntime,
@@ -132,7 +130,7 @@ console.log(
       distributionChannel,
       privateBuild,
       updateEnabled,
-      obfuscationEnabled,
+
       releaseRepo,
       sourceCommit,
       extensionCompatibilityRuntime,

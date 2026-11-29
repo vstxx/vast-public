@@ -44,9 +44,12 @@ test('Notes list and details collapse to rails so the editor takes the freed wid
   assert.match(notesSource, /transition-\[grid-template-columns\][^"]*motion-reduce:transition-none/)
 })
 
-test('Automation action bars keep deliberate equal-column grids', () => {
-  assert.match(automationSource, /className="mt-3 grid grid-cols-4 gap-2" data-testid="automation-primary-actions"/)
-  assert.match(automationSource, /vast-button--danger vast-button--sm mt-2 w-full justify-center/)
+test('Automation keeps Run and Dry run as an equal pair; Duplicate and Delete stay quiet', () => {
+  assert.match(automationSource, /className="grid w-full grid-cols-2 gap-2 sm:w-64" data-testid="automation-primary-actions"/)
+  assert.match(automationSource, /aria-label="Duplicate macro"/)
+  assert.match(automationSource, /aria-label="Delete macro"/)
+  // Deleting a macro asks first.
+  assert.match(automationSource, /await confirm\(`Delete “\$\{selected\.name\}”\?`/)
 })
 
 test('remaining Labs primary actions have explicit symmetric layouts', () => {

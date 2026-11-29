@@ -1,49 +1,13 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import * as fs from 'node:fs/promises'
-import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { runInNewContext } from 'node:vm'
-import ts from 'typescript'
 
-const require = createRequire(import.meta.url)
+import { profileStorageFixture as fixture } from '../fixtures/profile-storage.ts'
+
 const root = fileURLToPath(new URL('../../', import.meta.url))
-
-// Loads the real storage module against a temporary data directory.
-async function fixture() {
-  const directory = await fs.mkdtemp(join(tmpdir(), 'vast-onboarding-history-test-'))
-  const modules = new Map<string, any>()
-  function load(file: string): any {
-    file = resolve(file)
-    if (modules.has(file)) return modules.get(file)
-    const exports: any = {}; modules.set(file, exports)
-    const code = ts.transpileModule(readFileSync(file, 'utf8'), {
-      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }
-    }).outputText
-    runInNewContext(code, {
-      exports, process, console, Buffer, setTimeout, clearTimeout, URL, structuredClone,
-      require: (id: string) => {
-        if (id === './data-path') return { vastDataPath: () => directory, dataFilePath: (name: string) => join(directory, name) }
-        if (id === './performance-probe') return { recordStorageWrite() {} }
-        if (id.startsWith('.')) return load(resolve(dirname(file), id.endsWith('.ts') ? id : id + '.ts'))
-        return require(id)
-      }
-    })
-    return exports
-  }
-  return {
-    directory,
-    storage: load(join(root, 'src/main/storage.ts')),
-    cleanup: async () => {
-      assert.equal(dirname(resolve(directory)), resolve(tmpdir()))
-      assert.ok(basename(directory).startsWith('vast-onboarding-history-test-'))
-      await fs.rm(directory, { recursive: true, force: true })
-    }
-  }
-}
 
 function profile(overrides: Record<string, unknown>): any {
   const constants = readFileSync(join(root, 'src/shared/constants.ts'), 'utf8')

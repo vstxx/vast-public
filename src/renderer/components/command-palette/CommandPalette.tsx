@@ -341,6 +341,47 @@ export function CommandPalette(): JSX.Element | null {
         perform: () => setSmartUnloadOpen(true)
       },
       {
+        id: 'open-file',
+        title: 'Open file',
+        subtitle: 'Open a local page, image, video, text file or PDF',
+        section: 'Actions',
+        shortcut: 'Ctrl/Cmd+O',
+        keywords: ['open', 'file', 'local', 'html', 'pdf', 'disk'],
+        perform: () => runtime.openFileDialog('file')
+      },
+      {
+        id: 'open-folder',
+        title: 'Open folder',
+        subtitle: 'Browse a local folder in a tab',
+        section: 'Actions',
+        keywords: ['open', 'folder', 'directory', 'local', 'files', 'index'],
+        perform: () => runtime.openFileDialog('folder')
+      },
+      {
+        id: 'save-page',
+        title: 'Save page as',
+        section: 'Actions',
+        shortcut: 'Ctrl/Cmd+S',
+        keywords: ['save', 'download', 'html', 'mhtml', 'offline'],
+        perform: runtime.savePage
+      },
+      {
+        id: 'view-source',
+        title: 'View page source',
+        section: 'Actions',
+        shortcut: 'Ctrl/Cmd+U',
+        keywords: ['source', 'html', 'view-source', 'developer'],
+        perform: runtime.viewSource
+      },
+      {
+        id: 'hard-reload',
+        title: 'Reload without cache',
+        section: 'Actions',
+        shortcut: 'Ctrl/Cmd+Shift+R',
+        keywords: ['hard reload', 'refresh', 'cache', 'force'],
+        perform: runtime.hardReload
+      },
+      {
         id: 'print-page',
         title: 'Print current page',
         section: 'Actions',

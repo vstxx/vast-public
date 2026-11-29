@@ -33,7 +33,6 @@ export function redactedBuildDiagnostics(): {
   distributionChannel: string
   releaseRepo: string
   updaterEnabled: boolean
-  obfuscationEnabled: boolean
   privateBuild: boolean
   packaged: boolean
 } {
@@ -43,7 +42,6 @@ export function redactedBuildDiagnostics(): {
     distributionChannel: metadata.distributionChannel,
     releaseRepo: metadata.releaseRepo,
     updaterEnabled: metadata.updateEnabled,
-    obfuscationEnabled: metadata.obfuscate,
     privateBuild: metadata.privateBuild,
     packaged: app.isPackaged
   }

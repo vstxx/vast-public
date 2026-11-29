@@ -1,3 +1,4 @@
+import { sameTabHistory } from '../../shared/tab-history.ts'
 import type { Tab, Workspace } from '../../shared/types'
 
 type PersistedChangeState = {
@@ -30,31 +31,49 @@ type PersistedChangeState = {
   importState?: unknown
 }
 
+const emptyPrivateIds: ReadonlySet<string> = new Set()
+const privateIdCache = new WeakMap<Workspace[], ReadonlySet<string>>()
+
+export function privateWorkspaceIds(workspaces: Workspace[]): ReadonlySet<string> {
+  const cached = privateIdCache.get(workspaces)
+  if (cached) return cached
+  const ids = new Set(workspaces.filter((workspace) => workspace.isPrivate || workspace.identity?.sessionMode === 'ephemeral').map(({ id }) => id))
+  const result = ids.size ? ids : emptyPrivateIds
+  privateIdCache.set(workspaces, result)
+  return result
+}
+
+export function isPrivateTab(tab: Tab, privateIds: ReadonlySet<string>): boolean {
+  return privateIds.has(tab.workspaceId) || Boolean(tab.identityWorkspaceId && privateIds.has(tab.identityWorkspaceId))
+}
+
 function persistedTabSignature(tabs: Tab[], workspaces: Workspace[]): string {
-  const privateIds = new Set(workspaces.filter((workspace) => workspace.isPrivate).map((workspace) => workspace.id))
+  const privateIds = privateWorkspaceIds(workspaces)
   return tabs
-    .filter((tab) => !privateIds.has(tab.workspaceId))
+    .filter((tab) => !isPrivateTab(tab, privateIds))
     .map((tab) => [
       tab.id,
       tab.workspaceId,
+      tab.identityWorkspaceId ?? '',
       tab.groupId ?? '',
       tab.url,
       tab.pinned ? 1 : 0,
       tab.muted ? 1 : 0,
       tab.zoom,
       tab.createdAt,
-      tab.lastAccessedAt
+      tab.lastAccessedAt,
+      tab.history ? `${tab.history.index}/${tab.history.entries.length}` : ''
     ].join('\u001f'))
     .join('\u001e')
 }
 
 function samePersistedTabs(current: Tab[], previous: Tab[], workspaces: Workspace[]): boolean {
-  const privateIds = new Set(workspaces.filter((workspace) => workspace.isPrivate).map((workspace) => workspace.id))
+  const privateIds = privateWorkspaceIds(workspaces)
   let currentIndex = 0
   let previousIndex = 0
   while (true) {
-    while (currentIndex < current.length && privateIds.has(current[currentIndex].workspaceId)) currentIndex++
-    while (previousIndex < previous.length && privateIds.has(previous[previousIndex].workspaceId)) previousIndex++
+    while (currentIndex < current.length && isPrivateTab(current[currentIndex], privateIds)) currentIndex++
+    while (previousIndex < previous.length && isPrivateTab(previous[previousIndex], privateIds)) previousIndex++
     const currentTab = current[currentIndex++]
     const previousTab = previous[previousIndex++]
     if (!currentTab || !previousTab) return currentTab === previousTab
@@ -62,13 +81,15 @@ function samePersistedTabs(current: Tab[], previous: Tab[], workspaces: Workspac
     if (
       currentTab.id !== previousTab.id ||
       currentTab.workspaceId !== previousTab.workspaceId ||
+      currentTab.identityWorkspaceId !== previousTab.identityWorkspaceId ||
       (currentTab.groupId ?? '') !== (previousTab.groupId ?? '') ||
       currentTab.url !== previousTab.url ||
       currentTab.pinned !== previousTab.pinned ||
       Boolean(currentTab.muted) !== Boolean(previousTab.muted) ||
       currentTab.zoom !== previousTab.zoom ||
       currentTab.createdAt !== previousTab.createdAt ||
-      currentTab.lastAccessedAt !== previousTab.lastAccessedAt
+      currentTab.lastAccessedAt !== previousTab.lastAccessedAt ||
+      !sameTabHistory(currentTab.history, previousTab.history)
     ) return false
   }
 }

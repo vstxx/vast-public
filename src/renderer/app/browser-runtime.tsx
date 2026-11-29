@@ -11,6 +11,15 @@ export interface BrowserRuntime {
   goForward: () => void
   reload: () => void
   stop: () => void
+  hardReload: () => void
+  /** Ctrl/Cmd+O (file) and Open Folder: the OS picker, then local tabs. */
+  openFileDialog: (mode: 'file' | 'folder') => void
+  /** Files dropped on Vast's chrome; currentTab replaces the active tab with the first. */
+  openDroppedFiles: (files: File[], currentTab: boolean) => void
+  viewSource: () => void
+  savePage: () => void
+  findNext: (forward: boolean) => void
+  showHistoryMenu: (direction: 'back' | 'forward', x: number, y: number) => void
   closeActiveTab: () => void
   duplicateActiveTab: () => void
   reopenClosedTab: () => void

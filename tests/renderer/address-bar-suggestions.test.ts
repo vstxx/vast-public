@@ -15,12 +15,13 @@ test('suggestions open only after the user types', () => {
 })
 
 test('switching to a page takes focus out of the address bar; a New Tab keeps it', () => {
-  assert.match(addressBar, /if \(activeTab && activeTab\.url !== INTERNAL_NEW_TAB_URL && document\.activeElement === inputRef\.current\) inputRef\.current\?\.blur\(\)\n\s*\}, \[activeTab\?\.id\]\)/)
+  assert.match(addressBar, /useLayoutEffect\(\(\) => \{\n\s*if \(activeTab && activeTab\.url !== INTERNAL_NEW_TAB_URL && document\.activeElement === inputRef\.current\) inputRef\.current\?\.blur\(\)\n\s*if \(activeTab\?\.url !== INTERNAL_NEW_TAB_URL\) setFocused\(false\)\n\s*\}, \[activeTab\?\.id\]\)/)
 })
 
 test('startup asks for stored data and the Web Store status at the same time', () => {
   const app = read('app/App.tsx')
   const status = app.indexOf('const cwsNavigationStatus = window.vast.app.cwsNavigationStatus()')
-  assert.ok(status > 0 && status < app.indexOf('void window.vast.storage\n      .load()'))
+  assert.ok(status > 0 && status < app.indexOf('void loadProfile(true)'))
+  assert.match(read('store/profile-persistence.ts'), /window\.vast\.storage\.loadStartup\(\)/)
   assert.match(app, /const cwsNavigation = await cwsNavigationStatus/)
 })

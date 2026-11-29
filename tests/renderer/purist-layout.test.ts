@@ -33,7 +33,8 @@ test('Purist tabs remain functional when the strip overflows', () => {
   assert.match(puristSource, /scrollIntoView\(\{ behavior: 'smooth'/)
   assert.match(puristSource, /\.filter\(\(tab\) => tab\.pinned\)/)
   assert.match(puristSource, /useTabMotion<HTMLDivElement>\(tab\.id, layoutKey\)/)
-  assert.match(puristSource, /moveTab\(draggedId, targetId\)/)
+  assert.match(puristSource, /useTabReorderDrop\(stripRef, 'x'\)/)
+  assert.match(puristSource, /className="tab-drop-indicator" data-axis="x"/)
   assert.match(puristSource, /window\.vast\.browser\.detachTab\(payload\)/)
   assert.match(puristSource, /openTabContextMenu\(tab, event\.clientX, event\.clientY\)/)
   assert.match(puristSource, /event\.button === 1/)
@@ -79,13 +80,13 @@ test('Purist inactive, interactive, and active tab surfaces are deliberately dis
 
 test('Purist chrome stays rounded, restrained, responsive, and transparency-safe', () => {
   assert.match(stylesSource, /\.layout-purist \.purist-chrome\s*{[^}]*position:\s*absolute;[^}]*pointer-events:\s*none;/s)
-  assert.match(stylesSource, /\.purist-chrome-surface\s*{[^}]*backdrop-filter:/s)
+  assert.match(stylesSource, /\.purist-chrome-surface::before\s*{[^}]*backdrop-filter:/s)
   // Collapsed: a short half-island hanging from the top edge.
   assert.match(stylesSource, /\.topbar-island\.is-collapsed\s*{[^}]*max-height:\s*22px;[^}]*border-radius:\s*0 0 var\(--vast-radius-control\) var\(--vast-radius-control\);[^}]*transform:\s*translate3d\(0, -7px, 0\);/s)
   assert.doesNotMatch(stylesSource, /\.purist-tab-close\s*{[^}]*-50%/s, 'Tailwind -translate-y-1/2 already centers the close button')
   assert.match(stylesSource, /\.topbar-island\.is-expanded \.topbar-island-expanded\s*{[^}]*opacity:\s*1;/s)
   assert.match(stylesSource, /\.address-bar-purist\s*{[^}]*grid-template-columns:/s)
-  assert.match(stylesSource, /\.vast-top-address-purist\s*{[^}]*border-radius:\s*var\(--vast-radius-control\) !important;/s)
+  assert.match(stylesSource, /\.vast-top-address-purist\s*{[^}]*--vast-address-radius-target:\s*var\(--vast-radius-control\);/s)
   assert.match(stylesSource, /@media \(max-width: 680px\)[\s\S]*?\.address-bar-purist/)
   assert.match(stylesSource, /@media \(prefers-reduced-transparency: reduce\)[\s\S]*?\.purist-chrome-surface/)
   assert.match(horizontalSource, /variant === 'purist' && orderedItems\.length === 0/)

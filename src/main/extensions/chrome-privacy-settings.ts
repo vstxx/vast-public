@@ -161,6 +161,14 @@ export class ChromePrivacySettingsStore {
     })
   }
 
+  /** The extension that set a key, and to what, if any extension did. */
+  async controller(key: ChromePrivacyServiceKey): Promise<{ value: boolean; extensionId: string } | undefined> {
+    assertServiceKey(key)
+    await this.mutationQueue
+    const setting = (await this.load()).settings[key]
+    return setting ? { value: setting.value, extensionId: setting.controllerExtensionId } : undefined
+  }
+
   subscribe(listener: (change: ChromePrivacyChange) => void): () => void {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)

@@ -1,7 +1,11 @@
 ﻿$ErrorActionPreference = 'Stop'
 
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot '..\..')
-$UpdaterScript = Join-Path $RepoRoot 'release\Updater\VastUpdater.ps1'
+$UpdaterScript = if ($env:VAST_UPDATER_TEST_SCRIPT) {
+  $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($env:VAST_UPDATER_TEST_SCRIPT)
+} else {
+  Join-Path $RepoRoot 'release\Updater\VastUpdater.ps1'
+}
 
 function Assert-True {
   param(
@@ -95,6 +99,9 @@ function New-TestLegacyUserData {
   New-Item -ItemType Directory -Path $legacyUserData -Force | Out-Null
 
   Set-Content -Path (Join-Path $legacyUserData 'vast-data.json') -Value '{"schemaVersion":5,"bookmarks":[{"title":"Keep"}],"tabs":[{"url":"https://keep.example"}],"settings":{"theme":"custom"}}' -Encoding UTF8
+  New-Item -ItemType Directory -Path (Join-Path $legacyUserData 'ProfileStorage') -Force | Out-Null
+  Set-Content -Path (Join-Path $legacyUserData 'ProfileStorage\profile.sqlite') -Value 'legacy-live-profile' -Encoding UTF8
+  Set-Content -Path (Join-Path $legacyUserData 'ProfileStorage\profile.sqlite-wal') -Value 'legacy-profile-wal' -Encoding UTF8
   Set-Content -Path (Join-Path $legacyUserData 'vast-network-devices.json') -Value '{"devices":[{"name":"router"}]}' -Encoding UTF8
   Set-Content -Path (Join-Path $legacyUserData 'Local State') -Value '{"os_crypt":{"encrypted_key":"legacy-key"}}' -Encoding UTF8
   New-Item -ItemType Directory -Path (Join-Path $legacyUserData 'Network') -Force | Out-Null
@@ -260,7 +267,7 @@ try {
     userDataPaths = @($newUserData, $legacyUserData)
     backupRoot = (Join-Path $migrationRoot 'updater-backups')
     processNames = @('DefinitelyNotVast')
-    criticalUserDataItems = @('vast-data.json', 'vast-network-devices.json', 'Local State', 'Network', 'Partitions')
+    criticalUserDataItems = @('vast-data.json', 'ProfileStorage', 'vast-network-devices.json', 'Local State', 'Network', 'Partitions')
   } | ConvertTo-Json -Depth 5 | Set-Content -Path $configPath -Encoding UTF8
 
   Invoke-VastUpdate `
@@ -270,9 +277,15 @@ try {
     -NonInteractive | Out-Null
 
   Assert-Equal ((Get-Content -Raw -Path (Join-Path $legacyUserData 'vast-data.json')).Trim()) ((Get-Content -Raw -Path (Join-Path $newUserData 'vast-data.json')).Trim()) 'legacy main data should migrate to canonical user data root'
+  Assert-Equal 'legacy-live-profile' ((Get-Content -Raw -Path (Join-Path $newUserData 'ProfileStorage\profile.sqlite')).Trim()) 'live profile should migrate alongside its compatibility snapshot'
+  Assert-Equal 'legacy-profile-wal' ((Get-Content -Raw -Path (Join-Path $newUserData 'ProfileStorage\profile.sqlite-wal')).Trim()) 'profile WAL should migrate with its database'
   Assert-Equal ((Get-Content -Raw -Path (Join-Path $legacyUserData 'vast-network-devices.json')).Trim()) ((Get-Content -Raw -Path (Join-Path $newUserData 'vast-network-devices.json')).Trim()) 'legacy network devices should migrate to canonical user data root'
   Assert-Equal 'legacy-default-cookie-db' ((Get-Content -Raw -Path (Join-Path $newUserData 'Network\Cookies')).Trim()) 'legacy default-session cookies should migrate to canonical user data root'
   Assert-Equal 'legacy-partition-cookie-db' ((Get-Content -Raw -Path (Join-Path $newUserData 'Partitions\vast-default\Network\Cookies')).Trim()) 'legacy partition cookies should migrate to canonical user data root'
+  $emptyCheckpoint = '{"schemaVersion":9,"bookmarks":[],"tabs":[]}'
+  Set-Content -Path (Join-Path $newUserData 'vast-data.json') -Value $emptyCheckpoint -Encoding UTF8
+  Sync-VastLegacyUserData -UserDataRoots @($newUserData, $legacyUserData) -Config (Get-Content -Raw $configPath | ConvertFrom-Json) -TargetVersion '1.0.4' | Out-Null
+  Assert-Equal $emptyCheckpoint ((Get-Content -Raw -Path (Join-Path $newUserData 'vast-data.json')).Trim()) 'an existing live profile owns its compatibility snapshot even when the snapshot looks empty'
 } finally {
   if ($null -eq $previousMigrationAppData) { Remove-Item Env:\APPDATA -ErrorAction SilentlyContinue } else { $env:APPDATA = $previousMigrationAppData }
   if ($null -eq $previousMigrationLocalAppData) { Remove-Item Env:\LOCALAPPDATA -ErrorAction SilentlyContinue } else { $env:LOCALAPPDATA = $previousMigrationLocalAppData }

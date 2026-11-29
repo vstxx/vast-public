@@ -1,3 +1,4 @@
+import { flushProfile } from '../store/profile-persistence'
 import type { ID, UiNotificationPayload } from '../../shared/types'
 import { useBrowserStore } from '../store/browser-store'
 import { selectHistoryIds, type HistorySelection } from './history-deletion'
@@ -10,7 +11,7 @@ export function showToast(toast: ToastRequest): void {
 }
 
 async function persistNow(): Promise<void> {
-  const result = await window.vast.storage.flush(useBrowserStore.getState().toPersistedData())
+  const result = await flushProfile()
   if (!result.ok) throw new Error(result.error ?? 'History changes could not be saved.')
 }
 
@@ -41,16 +42,20 @@ export async function confirmClearAllHistory(confirm: ConfirmDialog, workspaceId
 export async function deleteHistory(selection: HistorySelection): Promise<number> {
   const store = useBrowserStore.getState()
   const ids = selectHistoryIds(store.history, selection)
-  if (ids.length === 0) return 0
-  const removed = store.removeHistoryEntries(ids)
   const everything = selection.range === 'all' && !selection.ids && !selection.host && !selection.query && !selection.workspaceId
+  if (ids.length === 0 && !everything) return 0
+  const removed = store.removeHistoryEntries(ids)
   try {
     await persistNow()
-    if (everything) await window.vast.storage.scrubHistoryBackups()
+    if (everything) {
+      const result = await window.vast.storage.clearHistory()
+      if (!result.ok) throw new Error(result.error ?? 'History backups could not be cleared.')
+    }
   } catch (error) {
     showToast({ tone: 'error', title: 'History not saved', message: error instanceof Error ? error.message : String(error) })
     return removed.length
   }
+  if (removed.length === 0) return 0
   showToast({
     tone: 'success',
     title: 'History deleted',

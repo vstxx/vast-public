@@ -14,7 +14,7 @@ function deps(overrides: Partial<GuestDocumentStartDependencies<Contents, Frame>
     trustedHost: () => { calls.push('trust'); return true },
     spoofingConfig: () => { calls.push('spoofing'); return spoofing },
     privacyScript: () => { calls.push('privacy'); return '/* privacy */' },
-    undecidedPermissions: () => { calls.push('permissions'); return ['camera', 'microphone'] },
+    permissionStates: () => { calls.push('permissions'); return { camera: 'prompt', microphone: 'granted' } },
     documentRulesAllowed: () => { calls.push('allowed'); return true },
     takeDocumentRules: (_c, _u, frame) => { calls.push('take'); return frame.main ? ['rule-a', 'rule-b'] : [] },
     ...overrides
@@ -24,7 +24,7 @@ function deps(overrides: Partial<GuestDocumentStartDependencies<Contents, Frame>
 test('one reply carries spoofing, privacy and document rules, computed in the original order', () => {
   const calls: string[] = []
   const reply = guestDocumentStartResponse(contents, mainFrame, { url: 'https://example.com/', documentRules: true }, deps({}, calls))
-  assert.deepEqual(reply, { spoofing, privacyScript: '/* privacy */', undecidedPermissions: ['camera', 'microphone'], documentRules: ['rule-a', 'rule-b'] })
+  assert.deepEqual(reply, { spoofing, privacyScript: '/* privacy */', permissionStates: { camera: 'prompt', microphone: 'granted' }, documentRules: ['rule-a', 'rule-b'] })
   assert.deepEqual(calls, ['trust', 'spoofing', 'privacy', 'permissions', 'allowed', 'take'])
 })
 
@@ -51,7 +51,7 @@ test('document rules respect their own authorization', () => {
 })
 
 test('malformed and oversized requests get the empty reply', () => {
-  const empty = { spoofing: null, privacyScript: '', undecidedPermissions: [], documentRules: [] }
+  const empty = { spoofing: null, privacyScript: '', permissionStates: {}, documentRules: [] }
   for (const request of [undefined, null, 'https://example.com/', { url: 42, documentRules: true }, {}]) {
     assert.deepEqual(guestDocumentStartResponse(contents, mainFrame, request, deps()), empty)
   }
@@ -64,9 +64,16 @@ test('a failure in one part never blocks the others or the navigation', () => {
     spoofingConfig: () => { throw new Error('spoofing unavailable') },
     takeDocumentRules: () => { throw new Error('rules unavailable') }
   }))
-  assert.deepEqual(reply, { spoofing: null, privacyScript: '/* privacy */', undecidedPermissions: ['camera', 'microphone'], documentRules: [] })
+  assert.deepEqual(reply, { spoofing: null, privacyScript: '/* privacy */', permissionStates: { camera: 'prompt', microphone: 'granted' }, documentRules: [] })
   const noTrust = guestDocumentStartResponse(contents, mainFrame, { url: 'https://example.com/', documentRules: false }, deps({ trustedHost: () => { throw new Error('host gone') } }))
-  assert.deepEqual(noTrust, { spoofing: null, privacyScript: '', undecidedPermissions: [], documentRules: [] })
+  assert.deepEqual(noTrust, { spoofing: null, privacyScript: '', permissionStates: {}, documentRules: [] })
+})
+
+test('only well-formed permission names and states reach the page', () => {
+  const reply = guestDocumentStartResponse(contents, mainFrame, { url: 'https://example.com/', documentRules: false }, deps({
+    permissionStates: () => ({ camera: 'denied', 'Bad Name': 'granted', geolocation: 'allow', ['x'.repeat(41)]: 'prompt' }) as never
+  }))
+  assert.deepEqual(reply.permissionStates, { camera: 'denied' })
 })
 
 test('only well-typed rules are returned', () => {

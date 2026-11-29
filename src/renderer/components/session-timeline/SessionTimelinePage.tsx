@@ -4,7 +4,7 @@ import type { ID, SessionSnapshot, SessionSnapshotTrigger } from '../../../share
 import { useBrowserRuntime } from '../../app/browser-runtime'
 import { formatDateTime, formatRelativeTime } from '../../lib/format'
 import { displayUrl } from '../../lib/url'
-import { selectActiveWorkspace, useBrowserStore } from '../../store/browser-store'
+import { useBrowserStore } from '../../store/browser-store'
 import { InternalEmptyState, InternalFilterButton, InternalMetricCard, InternalPageHero, InternalPageSection, InternalPageShell } from '../internal/InternalPage'
 import { Favicon } from '../ui/Favicon'
 
@@ -14,16 +14,9 @@ const triggerLabels: Record<SessionSnapshotTrigger, string> = {
   startup: 'Restored on launch',
   restore: 'Safety snapshot before restore'
 }
-const triggerBadgeTone: Record<SessionSnapshotTrigger, string> = {
-  manual: 'border-vast-cyan/20 bg-vast-cyan/10 text-vast-cyan',
-  'workspace-switch': 'border-[#8fa1ff]/25 bg-[#8fa1ff]/10 text-[#d5dcff]',
-  startup: 'border-[#89f2c1]/22 bg-[#89f2c1]/10 text-[#cffff0]',
-  restore: 'border-[#f1bf72]/24 bg-[#f1bf72]/10 text-[#ffe0af]'
-}
 
 export function SessionTimelinePage(): JSX.Element {
   const runtime = useBrowserRuntime()
-  const activeWorkspace = useBrowserStore(selectActiveWorkspace)
   const workspaces = useBrowserStore((state) => state.workspaces)
   const snapshots = useBrowserStore((state) => state.sessionSnapshots)
   const addSessionSnapshot = useBrowserStore((state) => state.addSessionSnapshot)
@@ -91,22 +84,13 @@ export function SessionTimelinePage(): JSX.Element {
               </button>
             </div>
           }
-        >
-          <div className="flex flex-wrap gap-2 text-[11px] font-medium text-vast-soft">
-            <span className="rounded-control border border-white/8 bg-white/4 px-3 py-1">
-              Current workspace: <span className="text-white">{activeWorkspace?.name ?? 'None'}</span>
-            </span>
-            <span className="rounded-control border border-white/8 bg-white/4 px-3 py-1">
-              Auto-captures before workspace switches and restores
-            </span>
-          </div>
-        </InternalPageHero>
+        />
 
         <section className="grid gap-4 md:grid-cols-4">
-          <InternalMetricCard icon={History} label="Timeline entries" value={String(snapshots.length)} hint="Stored locally only" />
-          <InternalMetricCard icon={Layers3} label="Captured tabs" value={String(stats.totalTabs)} hint="Across all saved sessions" />
-          <InternalMetricCard icon={Workflow} label="Workspaces seen" value={String(stats.workspaceCount)} hint="Represented in timeline" />
-          <InternalMetricCard icon={Clock3} label="Auto captures" value={String(stats.autoCaptured)} hint="Startup, restore, switch" />
+          <InternalMetricCard icon={History} label="Timeline entries" value={String(snapshots.length)} />
+          <InternalMetricCard icon={Layers3} label="Captured tabs" value={String(stats.totalTabs)} />
+          <InternalMetricCard icon={Workflow} label="Workspaces seen" value={String(stats.workspaceCount)} />
+          <InternalMetricCard icon={Clock3} label="Auto captures" value={String(stats.autoCaptured)} />
         </section>
 
         <InternalPageSection
@@ -124,7 +108,7 @@ export function SessionTimelinePage(): JSX.Element {
               />
             </div>
             <div className="grid gap-2 lg:grid-cols-[5.5rem_minmax(0,1fr)] lg:items-center">
-              <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-vast-soft">Workspace</div>
+              <div className="text-xs font-semibold text-vast-soft">Workspace</div>
               <div className="flex flex-wrap gap-1">
                 <InternalFilterButton active={workspaceFilter === 'all'} onClick={() => setWorkspaceFilter('all')}>
                   All workspaces
@@ -137,7 +121,7 @@ export function SessionTimelinePage(): JSX.Element {
               </div>
             </div>
             <div className="grid gap-2 lg:grid-cols-[5.5rem_minmax(0,1fr)] lg:items-center">
-              <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-vast-soft">Trigger</div>
+              <div className="text-xs font-semibold text-vast-soft">Trigger</div>
               <div className="flex flex-wrap gap-1">
                 <InternalFilterButton active={triggerFilter === 'all'} onClick={() => setTriggerFilter('all')}>
                   Everything
@@ -151,12 +135,11 @@ export function SessionTimelinePage(): JSX.Element {
             </div>
           </div>
 
-          <div className="mt-4 space-y-3">
+          <div className="mt-4 divide-y divide-white/6">
             {filteredSnapshots.length === 0 ? (
               <InternalEmptyState
                 icon={History}
                 title="No snapshots match"
-                description="Save a manual snapshot or switch workspaces to start building a navigable local session history."
                 action={
                   <button type="button" onClick={() => addSessionSnapshot(undefined, { trigger: 'manual' })} className="vast-button vast-button--secondary vast-button--sm">
                     <Sparkles className="h-4 w-4" />
@@ -182,6 +165,17 @@ export function SessionTimelinePage(): JSX.Element {
   )
 }
 
+function hostOf(url: string): string {
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol === 'vast:') return url
+    return parsed.hostname.replace(/^www\./, '')
+  } catch {
+    return displayUrl(url)
+  }
+}
+
+/** One snapshot: what it is in one line, its tabs as a plain list, Restore; Delete stays quiet. */
 function SnapshotCard({
   snapshot,
   onOpenTab,
@@ -193,78 +187,63 @@ function SnapshotCard({
   onRestore: () => void
   onDelete: () => void
 }): JSX.Element {
+  const [expanded, setExpanded] = useState(false)
   const tabs = snapshot.tabs ?? []
-  const extraTabs = Math.max(tabs.length - 6, 0)
+  const shown = expanded ? tabs : tabs.slice(0, 6)
+  const hidden = tabs.length - shown.length
   const trigger = snapshot.trigger ?? 'manual'
+  const tabCount = snapshot.counts?.tabs ?? tabs.length
+  const pinned = snapshot.counts?.pinned ?? tabs.filter((tab) => tab.pinned).length
+  const meta = [
+    triggerLabels[trigger],
+    `${tabCount} ${tabCount === 1 ? 'tab' : 'tabs'}`,
+    pinned > 0 ? `${pinned} pinned` : '',
+    formatRelativeTime(snapshot.createdAt)
+  ].filter(Boolean).join(' · ')
 
   return (
-    <article className="internal-page-enter rounded-panel border border-white/8 bg-white/[0.035] p-4 shadow-[0_12px_32px_rgba(0,0,0,0.16)]">
-      <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
+    <article className="internal-page-enter py-5 first:pt-1">
+      <div className="flex items-start gap-4">
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className={`rounded-control border px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.16em] ${triggerBadgeTone[trigger]}`}>
-              {triggerLabels[trigger]}
-            </span>
-            <span className="text-xs text-vast-soft" title={formatDateTime(snapshot.createdAt)}>
-              {formatRelativeTime(snapshot.createdAt)} - {formatDateTime(snapshot.createdAt)}
-            </span>
-          </div>
-          <h2 className="mt-3 text-xl font-semibold text-white">{snapshot.title}</h2>
-          <div className="mt-2 flex flex-wrap gap-2 text-[11px] text-vast-soft">
-            {snapshot.workspaceName && (
-              <span className="rounded-control border border-white/8 bg-white/4 px-2.5 py-1">
-                Workspace: <span className="text-white">{snapshot.workspaceName}</span>
-              </span>
-            )}
-            <span className="rounded-control border border-white/8 bg-white/4 px-2.5 py-1">
-              {snapshot.counts?.tabs ?? tabs.length} tabs
-            </span>
-            <span className="rounded-control border border-white/8 bg-white/4 px-2.5 py-1">
-              {snapshot.counts?.pinned ?? tabs.filter((tab) => tab.pinned).length} pinned
-            </span>
-            <span className="rounded-control border border-white/8 bg-white/4 px-2.5 py-1">
-              {snapshot.counts?.internal ?? tabs.filter((tab) => tab.url.startsWith('vast://')).length} internal
-            </span>
-          </div>
-
-          {tabs.length > 0 ? (
-            <div className="mt-4 grid gap-2 md:grid-cols-2">
-              {tabs.slice(0, 6).map((tab) => (
-                <button
-                  type="button"
-                  key={`${snapshot.id}-${tab.url}-${tab.title}`}
-                  onClick={() => onOpenTab(tab.url)}
-                  className="flex w-full items-center gap-3 rounded-card border border-white/6 bg-black/20 px-3 py-2 text-left transition hover:bg-white/6"
-                >
-                  <Favicon url={tab.url} favicon={tab.favicon} title={tab.title} />
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm font-medium text-white">{tab.title}</div>
-                    <div className="truncate text-xs text-vast-soft">{displayUrl(tab.url)}</div>
-                  </div>
-                  {tab.pinned && <span className="shrink-0 text-[10px] font-semibold uppercase tracking-[0.16em] text-vast-soft">Pinned</span>}
-                </button>
-              ))}
-            </div>
-          ) : (
-            <div className="mt-4 rounded-card border border-dashed border-white/10 bg-white/2.5 px-4 py-3 text-sm text-vast-soft">
-              Legacy snapshot without stored tab metadata. New entries are fully restorable.
-            </div>
-          )}
-
-          {extraTabs > 0 && <div className="mt-3 text-xs text-vast-soft">+{extraTabs} more tab{extraTabs === 1 ? '' : 's'} in this snapshot</div>}
+          <h2 className="truncate text-[15px] font-semibold tracking-tight text-white">{snapshot.title}</h2>
+          <p className="mt-0.5 text-xs text-vast-soft" title={formatDateTime(snapshot.createdAt)}>{meta}</p>
         </div>
-
-        <div className="grid w-full grid-cols-2 gap-2 xl:w-44 xl:grid-cols-1">
-          <button type="button" onClick={onRestore} disabled={tabs.length === 0} className="vast-button vast-button--secondary vast-button--sm justify-center">
+        <div className="flex shrink-0 items-center gap-1">
+          <button type="button" onClick={onRestore} disabled={tabs.length === 0} className="vast-button vast-button--secondary vast-button--sm">
             <RotateCcw className="h-4 w-4" />
             Restore
           </button>
-          <button type="button" onClick={onDelete} className="vast-button vast-button--danger vast-button--sm justify-center">
+          <button type="button" onClick={onDelete} className="snapshot-delete vast-icon-button vast-icon-button--quiet grid h-9 w-9 place-items-center rounded-control" title="Delete snapshot" aria-label={`Delete ${snapshot.title}`}>
             <Trash2 className="h-4 w-4" />
-            Delete
           </button>
         </div>
       </div>
+
+      {tabs.length > 0 ? (
+        <ul className="mt-2 grid gap-x-6 md:grid-cols-2">
+          {shown.map((tab) => (
+            <li key={`${snapshot.id}-${tab.url}-${tab.title}`}>
+              <button
+                type="button"
+                onClick={() => onOpenTab(tab.url)}
+                className="-mx-2 flex w-[calc(100%+1rem)] items-center gap-3 rounded-control px-2 py-1.5 text-left transition-colors hover:bg-white/5"
+              >
+                <Favicon url={tab.url} favicon={tab.favicon} title={tab.title} />
+                <span className="min-w-0 flex-1 truncate text-sm text-white">{tab.title}</span>
+                <span className="max-w-[40%] shrink-0 truncate text-xs text-vast-soft">{tab.pinned ? 'Pinned · ' : ''}{hostOf(tab.url)}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="mt-2 text-sm text-vast-soft">This older snapshot has no tab list.</p>
+      )}
+
+      {(hidden > 0 || expanded) && tabs.length > 6 && (
+        <button type="button" onClick={() => setExpanded(!expanded)} className="mt-1.5 text-xs font-medium text-vast-soft transition-colors hover:text-white">
+          {expanded ? 'Show less' : `Show ${hidden} more`}
+        </button>
+      )}
     </article>
   )
 }

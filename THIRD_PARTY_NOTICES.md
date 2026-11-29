@@ -19,6 +19,12 @@ The locked npm dependency tree contains permissive licenses including MIT, ISC, 
 
 The authoritative versions are pinned in `package-lock.json`. `node_modules` is not committed.
 
+## Vast backup helper
+
+The native backup executable uses flate2 and zlib-rs for DEFLATE, crc32fast and sha2 for integrity checks, and serde and serde_json for metadata. Exact versions and registry checksums are recorded in `tools/vast-backup/Cargo.lock`. The build includes the locked crates’ upstream license files in the helper’s packaged licenses directory.
+
+The native profile executable uses rusqlite and bundled SQLite, which is in the public domain. Its exact dependency versions and registry checksums are recorded in `tools/vast-profile/Cargo.lock`. The packaged helper includes the applicable upstream license files.
+
 ## Onboarding provider identifiers
 
 The locally bundled Google, DuckDuckGo, Brave Search, Perplexity, Chrome, Edge, and Firefox icons identify those third-party services in onboarding. Their respective owners retain all rights in the names and marks; no affiliation or endorsement is implied. Exact provider-hosted source URLs are recorded in `assets/logos/onboarding/README.md`. These trademarked images are not relicensed as Vast-owned GPL source.

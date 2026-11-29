@@ -165,7 +165,7 @@
   --vast-muted: var(--vast-color-text-secondary);
   --vast-select-inner-radius: var(--vast-radius-control);
   --vast-select-menu-padding: 0.35rem;
-  --vast-select-outer-radius: calc(var(--vast-select-inner-radius) + var(--vast-select-menu-padding));
+  --vast-select-outer-radius: calc(var(--vast-select-inner-radius) + var(--vast-select-menu-padding) + 1px);
   --vast-blur: 32px;
   --vast-saturation: 1.12;
   --vast-panel-mix: 91%;
@@ -334,32 +334,29 @@ button:disabled {
 .vast-glass-panel {
   border: 1px solid color-mix(in srgb, var(--vast-border) var(--vast-border-soft-mix), transparent);
   border-radius: var(--vast-radius-panel);
-  background:
-    radial-gradient(ellipse at 50% -18%, color-mix(in srgb, var(--vast-accent) 5%, transparent), transparent 58%),
-    linear-gradient(145deg, rgba(255, 255, 255, var(--vast-sheen-soft-alpha)), rgba(255, 255, 255, 0.01) 56%, color-mix(in srgb, var(--vast-accent) var(--vast-glow-soft-mix), transparent)),
-    color-mix(in srgb, var(--vast-bg) var(--vast-panel-mix), var(--vast-surface-tint));
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.026),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.12),
-    0 24px 72px rgba(0, 0, 0, var(--vast-shadow-alpha)),
-    0 0 92px color-mix(in srgb, var(--vast-accent) var(--vast-glow-soft-mix), transparent);
-  /* No backdrop-filter: the base layer above mixes two opaque colors, so the
-     panel is opaque in every theme and appearance setting. */
+  /* One solid surface and one hairline border: no sheen, inner highlight or
+     accent glow. Lifted slightly from the page so it reads on pure black. */
+  background: color-mix(in srgb, #fff 4.5%, color-mix(in srgb, var(--vast-bg) var(--vast-panel-mix), var(--vast-surface-tint)));
+  box-shadow: 0 16px 48px rgba(0, 0, 0, var(--vast-shadow-alpha));
+  /* No backdrop-filter: the colors above are opaque, so the panel is opaque
+     in every theme and appearance setting. */
   contain: layout style;
   transform: translateZ(0);
   backface-visibility: hidden;
 }
 
 .vast-top-address {
-  border: 1px solid rgba(255, 255, 255, 0.025);
-  border-radius: var(--vast-radius-card) !important;
+  /* A compact field caps its corners at half its height, even when results extend it. */
+  --vast-address-radius: min(var(--vast-address-radius-target, var(--vast-radius-card)), calc(var(--vast-address-height) / 2));
+  border: var(--vast-address-border-width) solid rgba(255, 255, 255, 0.025);
+  border-radius: var(--vast-address-radius);
   background: color-mix(in srgb, var(--vast-bg) var(--vast-address-panel-mix), var(--vast-surface-tint));
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.045),
     inset 0 -1px 0 rgba(0, 0, 0, 0.22),
     0 12px 34px rgba(0, 0, 0, var(--vast-address-shadow-alpha));
-  /* Opaque (two opaque colors mixed); only the translucent purist variant
-     blurs, see purist.css. */
+  /* The idle field is solid outside Purist. When suggestions open, the
+     field and results share one floating surface. */
   transform: translateZ(0);
   backface-visibility: hidden;
 }
@@ -372,6 +369,65 @@ button:disabled {
     0 0 0 1px color-mix(in srgb, var(--vast-accent) var(--vast-focus-border-mix), transparent),
     0 16px 44px rgba(0, 0, 0, var(--vast-focus-shadow-alpha)),
     0 0 34px color-mix(in srgb, var(--vast-accent) var(--vast-focus-glow-mix), transparent);
+}
+
+.address-bar-form {
+  --vast-address-height: 3rem;
+  --vast-address-inset: 1rem;
+  --vast-address-border-width: 1px;
+  height: var(--vast-address-height);
+}
+
+.address-bar-form.is-compact {
+  --vast-address-height: 2.25rem;
+}
+
+.address-bar-field {
+  height: calc(var(--vast-address-height) - 2 * var(--vast-address-border-width));
+  padding-inline: var(--vast-address-inset);
+}
+
+.has-suggestions > .address-bar-field::after {
+  position: absolute;
+  inset: auto var(--vast-address-inset) 0;
+  height: 1px;
+  background: var(--vast-color-border-subtle);
+  pointer-events: none;
+  content: '';
+}
+
+.address-suggestions {
+  --vast-address-row-inset: min(calc(var(--vast-address-inset) / 2), calc(var(--vast-address-radius) / 2));
+  max-height: min(32rem, 65vh);
+  padding: 0.375rem var(--vast-address-row-inset) var(--vast-address-row-inset);
+  scrollbar-gutter: auto;
+}
+
+.address-suggestions::-webkit-scrollbar {
+  width: 8px;
+}
+
+.address-suggestions::-webkit-scrollbar-thumb {
+  background-color: var(--vast-color-border-strong);
+}
+
+.address-suggestions::-webkit-scrollbar-thumb:hover {
+  background-color: var(--vast-color-text-tertiary);
+}
+
+.address-suggestion {
+  padding-inline: calc(var(--vast-address-inset) - var(--vast-address-row-inset));
+  border-radius: calc(var(--vast-address-radius) - var(--vast-address-row-inset) - var(--vast-address-border-width));
+  color: var(--vast-text);
+}
+
+.address-suggestion-meta {
+  color: var(--vast-muted);
+}
+
+.address-suggestion:hover,
+.address-suggestion.is-selected {
+  background: var(--vast-color-state-hover);
 }
 
 
@@ -1039,9 +1095,17 @@ button:disabled {
   width: 148px;
 }
 
+.platform-win32.layout-horizontal .horizontal-chrome {
+  --vast-horizontal-control-inset: 10px;
+}
+
+.platform-win32.layout-horizontal .horizontal-titlebar-row,
+.platform-win32.layout-horizontal .address-bar-row {
+  padding-right: var(--vast-horizontal-control-inset);
+}
+
 .platform-win32.layout-horizontal .address-bar-row {
   margin-top: 4px;
-  padding-right: 10px;
 }
 
 @media (max-width: 980px) {
@@ -1053,8 +1117,8 @@ button:disabled {
     width: 136px;
   }
 
-  .platform-win32.layout-horizontal .address-bar-row {
-    padding-right: 8px;
+  .platform-win32.layout-horizontal .horizontal-chrome {
+    --vast-horizontal-control-inset: 8px;
   }
 }
 
@@ -1072,20 +1136,38 @@ button:disabled {
   min-height: 0;
   grid-template-rows: 0 minmax(0, 1fr);
   overflow: hidden;
-  background: #000;
+  background: var(--vast-color-bg-canvas);
   transition: grid-template-rows 170ms cubic-bezier(0.22, 0.78, 0.22, 1);
 }
 
 .browser-webview-frame .browser-webview {
-  grid-row: 2;
+  grid-area: 2 / 1;
   min-width: 0;
   min-height: 0;
+}
+
+.browser-webview-frame[data-awaiting-page-paint]::after {
+  content: '';
+  grid-area: 2 / 1;
+  z-index: 1;
+  background: var(--vast-color-bg-canvas);
+  pointer-events: none;
 }
 
 .vast-window-controls {
   height: 32px;
   gap: 1px;
   color: color-mix(in srgb, var(--vast-text) 72%, transparent);
+}
+
+.platform-win32.layout-horizontal .horizontal-titlebar-row .vast-window-controls,
+.platform-win32.layout-horizontal .address-bar-controls {
+  gap: 0.25rem;
+}
+
+/* Tabs and the New tab button sit 4px below the row's center; match them. */
+.platform-win32.layout-horizontal .horizontal-titlebar-row .vast-window-controls {
+  margin-top: 8px;
 }
 
 .vast-window-control {
@@ -1137,8 +1219,13 @@ button:disabled {
 }
 
 .address-bar-controls.is-compact > button,
-.address-bar-controls.is-compact > div > button {
+.address-bar-controls.is-compact > div > button,
+.platform-win32.layout-horizontal .horizontal-titlebar-row .vast-window-control {
   width: 2.25rem;
+}
+
+.address-bar-controls.is-compact > button,
+.address-bar-controls.is-compact > div > button {
   height: 2.25rem;
   border-radius: var(--vast-radius-control);
 }
@@ -1241,19 +1328,13 @@ button:disabled {
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.13);
 }
 
-/* Popovers inside the header (address suggestions, tools, workspace and
+/* Popovers inside the header (tools, workspace and
    bookmark menus) never blurred the page: the header used to carry its own
    backdrop-filter, which made it their backdrop root. Keep that rendering
    without paying for a blur pass that only ever saw the opaque header. */
 .horizontal-chrome .backdrop-blur-xl,
 .horizontal-chrome .backdrop-blur-2xl {
   backdrop-filter: none;
-}
-
-.horizontal-chrome .address-bar-divider {
-  height: 0;
-  border-top: 1px solid var(--horizontal-chrome-divider);
-  background: none;
 }
 
 .horizontal-bookmarks-bar:not(.purist-bookmarks-bar) {
@@ -1409,30 +1490,65 @@ button:disabled {
 
 .vast-notification-stack,
 .vast-notification-card {
-  width: min(25rem, calc(100vw - 2.5rem));
+  width: min(22rem, calc(100vw - 2.5rem));
   max-width: 100%;
 }
 
+/* Compact: a title line plus one muted line. */
 .vast-notification-card {
-  min-height: 104px;
   border-radius: var(--vast-radius-card);
-  padding: 16px;
+  padding: 10px 12px;
+  box-shadow: 0 10px 28px rgb(0 0 0 / 0.26);
 }
 
+/* A bare icon on the title line, no tile behind it. */
 .vast-notification-icon {
   display: grid;
-  width: 40px;
-  height: 40px;
+  width: 16px;
+  height: 20px;
   flex: none;
   place-items: center;
-  border-radius: var(--vast-radius-control);
+}
+
+.vast-notification-title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--vast-text);
 }
 
 .vast-notification-message {
-  margin-top: 4px;
-  font-size: 13px;
-  line-height: 20px;
+  font-size: 12px;
+  line-height: 17px;
   color: var(--vast-muted);
+  overflow-wrap: anywhere;
+}
+
+.vast-notification-detail {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 17px;
+  color: color-mix(in srgb, var(--vast-muted) 80%, transparent);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* The whole card dismisses on click; the X only appears on hover or keyboard focus. */
+.vast-notification-close {
+  margin-right: -4px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.vast-notification-card:hover .vast-notification-close,
+.vast-notification-close:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .vast-notification-close {
+    opacity: 1;
+  }
 }
 
 .smart-unload-panel {
@@ -1660,17 +1776,6 @@ button:disabled {
   backface-visibility: hidden;
 }
 
-.internal-page-shell::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background:
-    radial-gradient(circle at 16% 0%, rgba(255, 255, 255, 0.035), transparent 24%),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.02), transparent 16%);
-  opacity: 0.92;
-}
-
 .internal-page-shell > * {
   position: relative;
   z-index: 1;
@@ -1689,17 +1794,6 @@ button:disabled {
 .internal-page-section {
   position: relative;
   overflow: clip;
-}
-
-.internal-page-section::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background:
-    radial-gradient(circle at 18% 0%, color-mix(in srgb, var(--vast-accent) 6%, transparent), transparent 26%),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.038), transparent 26%);
-  opacity: 0.9;
 }
 
 .internal-page-enter {
@@ -1816,16 +1910,57 @@ button:disabled {
 .app-shell .labs-page-surface .vast-glass-panel {
   border-color: color-mix(in srgb, var(--vast-border) 22%, transparent);
   background: color-mix(in srgb, var(--vast-surface-elevated) 92%, var(--vast-bg));
-  box-shadow:
-    inset 0 0 0 1px rgba(255, 255, 255, 0.012),
-    0 16px 42px rgba(0, 0, 0, 0.2);
+  box-shadow: 0 16px 42px rgba(0, 0, 0, 0.2);
 }
 
 .app-shell .extensions-page-surface .vast-glass-panel {
   border-color: color-mix(in srgb, var(--vast-border) 24%, transparent);
   background: color-mix(in srgb, var(--vast-surface-elevated) 94%, var(--vast-bg));
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.012);
+  box-shadow: none;
   transform: none;
+}
+
+/* Installed extensions: one panel, rows split by hairlines. */
+.extension-list {
+  padding: 0 20px;
+}
+
+.extension-row {
+  padding: 18px 0 14px;
+}
+
+.extension-row + .extension-row {
+  border-top: 1px solid color-mix(in srgb, var(--vast-border) 22%, transparent);
+}
+
+.extension-row__actions {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  list-style: none;
+  cursor: pointer;
+}
+
+.extension-row__actions::-webkit-details-marker {
+  display: none;
+}
+
+.extension-row__action {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--vast-muted);
+  transition: color var(--vast-motion-snap);
+}
+
+.extension-row__action:hover,
+.extension-row__action:focus-visible,
+.extension-row__actions:hover > span.extension-row__action {
+  color: var(--vast-text);
+}
+
+.extension-row__action--danger:hover,
+.extension-row__action--danger:focus-visible {
+  color: rgb(253 164 175);
 }
 
 .extensions-tablist {
@@ -2920,6 +3055,10 @@ button:disabled {
   border-color: color-mix(in srgb, var(--vast-accent-secondary) 28%, transparent);
 }
 
+[data-tab-sidebar] .vast-tab-active {
+  transition-property: none;
+}
+
 .vast-select-button {
   display: flex;
   min-height: 2.125rem;
@@ -3208,23 +3347,90 @@ button:disabled {
   border: 1px solid transparent;
   border-radius: var(--vast-radius-control);
   background: color-mix(in srgb, var(--vast-bg) 62%, transparent);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.045),
-    0 0 0 1px color-mix(in srgb, var(--vast-border) 28%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--vast-border) 28%, transparent);
   padding: 0.55rem 0.7rem;
   color: var(--vast-text);
   outline: none;
 }
 
-[data-testid='automation-page'] input:not([type='checkbox']):not([type='color']):not([type='range']):focus {
-  border-color: transparent;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    0 0 0 1px color-mix(in srgb, var(--vast-accent) 26%, transparent),
-    0 0 24px color-mix(in srgb, var(--vast-accent) 9%, transparent);
+/* The macro name and description read as text, edited in place. */
+[data-testid='automation-page'] input.automation-title:not([type='checkbox']):not([type='color']):not([type='range']) {
+  width: 100%;
+  max-width: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: 1.75rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 2.25rem;
 }
 
-[data-testid='automation-page'] input[type='checkbox'] {
+.automation-description {
+  display: block;
+  width: 100%;
+  margin-top: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--vast-muted);
+  font-size: 0.875rem;
+  line-height: 1.4rem;
+  resize: none;
+  field-sizing: content;
+  outline: none;
+}
+
+.automation-description::placeholder {
+  color: color-mix(in srgb, var(--vast-muted) 60%, transparent);
+}
+
+.snapshot-delete:hover,
+.snapshot-delete:focus-visible,
+.automation-delete:hover,
+.automation-delete:focus-visible {
+  color: rgb(253 164 175);
+}
+
+/* Text fields inside steps line up with the selects beside them. */
+[data-testid='automation-page'] input.automation-field:not([type='checkbox']):not([type='color']):not([type='range']) {
+  width: 100%;
+  max-width: none;
+  height: 2.75rem;
+  padding: 0 0.85rem;
+  font-size: 0.875rem;
+}
+
+/* Step number; the drag grip takes its place on hover. */
+.automation-step__index {
+  display: grid;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--vast-muted);
+}
+
+[data-testid='automation-page'] input.automation-color[type='color'] {
+  width: 44px;
+  height: 44px;
+}
+
+/* The macro search fills its column and leaves room for its icon. */
+[data-testid='automation-page'] input.automation-search:not([type='checkbox']):not([type='color']):not([type='range']) {
+  max-width: none;
+  padding-left: 2.5rem;
+}
+
+[data-testid='automation-page'] input:not([type='checkbox']):not([type='color']):not([type='range']):focus {
+  border-color: transparent;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--vast-accent) 40%, transparent);
+}
+
+[data-testid='automation-page'] input[type='checkbox']:not(.settings-switch) {
   position: relative;
   display: grid;
   width: 1.08rem;
@@ -3235,13 +3441,8 @@ button:disabled {
   -webkit-appearance: none;
   border: 0;
   border-radius: var(--vast-radius-checkbox);
-  background:
-    linear-gradient(145deg, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.025)),
-    color-mix(in srgb, var(--vast-bg) 70%, transparent);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.07),
-    0 0 0 1px color-mix(in srgb, var(--vast-border) 46%, transparent),
-    0 10px 22px rgba(0, 0, 0, 0.12);
+  background: color-mix(in srgb, var(--vast-bg) 70%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--vast-border) 46%, transparent);
   cursor: pointer;
   transition:
     background 140ms ease,
@@ -3249,24 +3450,16 @@ button:disabled {
     transform 140ms ease;
 }
 
-[data-testid='automation-page'] input[type='checkbox']:hover {
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.08),
-    0 0 0 1px color-mix(in srgb, var(--vast-accent) 38%, transparent),
-    0 0 20px color-mix(in srgb, var(--vast-accent) 10%, transparent);
+[data-testid='automation-page'] input[type='checkbox']:not(.settings-switch):hover {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--vast-accent) 38%, transparent);
 }
 
-[data-testid='automation-page'] input[type='checkbox']:checked {
-  background:
-    linear-gradient(135deg, var(--vast-accent), color-mix(in srgb, var(--vast-accent) 42%, #a855f7)),
-    var(--vast-accent);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.26),
-    0 0 0 1px color-mix(in srgb, var(--vast-accent) 52%, transparent),
-    0 0 22px color-mix(in srgb, var(--vast-accent) 24%, transparent);
+[data-testid='automation-page'] input[type='checkbox']:not(.settings-switch):checked {
+  background: var(--vast-accent);
+  box-shadow: 0 0 0 1px var(--vast-accent);
 }
 
-[data-testid='automation-page'] input[type='checkbox']:checked::after {
+[data-testid='automation-page'] input[type='checkbox']:not(.settings-switch):checked::after {
   content: '';
   width: 0.3rem;
   height: 0.56rem;
@@ -3276,7 +3469,7 @@ button:disabled {
   transform: rotate(45deg);
 }
 
-[data-testid='automation-page'] input[type='checkbox']:focus-visible {
+[data-testid='automation-page'] input[type='checkbox']:not(.settings-switch):focus-visible {
   outline: none;
   box-shadow:
     0 0 0 2px color-mix(in srgb, var(--vast-bg) 72%, black),
@@ -3292,13 +3485,8 @@ button:disabled {
   border-radius: var(--vast-radius-control);
   appearance: none;
   -webkit-appearance: none;
-  background:
-    linear-gradient(145deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.035)),
-    color-mix(in srgb, var(--vast-bg) 72%, transparent);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.075),
-    0 0 0 1px color-mix(in srgb, var(--vast-border) 36%, transparent),
-    0 12px 24px rgba(0, 0, 0, 0.14);
+  background: color-mix(in srgb, var(--vast-bg) 72%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--vast-border) 36%, transparent);
   cursor: pointer;
   overflow: hidden;
 }
@@ -3611,17 +3799,13 @@ html[data-vast-motion='off'] body *::after {
 .light-theme .vast-glass-panel {
   border-color: var(--vast-color-border-default);
   background: var(--vast-color-surface-2);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.72),
-    var(--vast-shadow-md);
+  box-shadow: var(--vast-shadow-md);
 }
 
 .dim-theme .vast-glass-panel {
   border-color: rgba(255, 255, 255, 0.1);
-  background: color-mix(in srgb, var(--vast-surface-tint) var(--vast-dim-surface-tint-mix, 0%), #242424);
-  box-shadow:
-    inset 0 0 0 1px rgba(255, 255, 255, 0.012),
-    0 4px 14px rgba(0, 0, 0, 0.12);
+  background: color-mix(in srgb, var(--vast-surface-tint) var(--vast-surface-tint-mix, 0%), #242424);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
 }
 
 .light-theme .vast-top-address {
@@ -3863,7 +4047,7 @@ html[data-vast-motion='off'] body *::after {
 .dim-theme .horizontal-chrome button[title='All tabs'],
 .dim-theme [data-tab-sidebar] > div > button,
 .dim-theme [data-tab-sidebar] .group\/workspace,
-.dim-theme .vast-top-address:not(:focus-within) {
+.dim-theme .vast-top-address:not(:focus-within):where(:not(.has-suggestions)) {
   border-color: transparent !important;
 }
 
@@ -3887,7 +4071,17 @@ html[data-vast-motion='off'] body *::after {
 }
 
 .dim-theme .vast-top-address {
-  background: color-mix(in srgb, var(--vast-surface-tint) var(--vast-dim-surface-tint-mix, 0%), #2a2a2a);
+  background: color-mix(in srgb, var(--vast-surface-tint) var(--vast-surface-tint-mix, 0%), #2a2a2a);
+}
+
+.address-bar-form > .vast-top-address.has-suggestions {
+  --vast-address-suggestion-surface: color-mix(in srgb, var(--vast-dialog-surface), var(--vast-surface-tint) var(--vast-surface-tint-mix, 0%));
+  z-index: 1;
+  overflow: hidden;
+  border-color: var(--vast-color-border-default);
+  background: color-mix(in srgb, var(--vast-address-suggestion-surface) var(--vast-float-opacity), transparent);
+  box-shadow: var(--vast-shadow-md);
+  backdrop-filter: var(--vast-float-filter);
 }
 
 .light-theme .app-main-surface {
@@ -4510,15 +4704,7 @@ html .vast-modal-surface.vast-modal-surface {
   background: color-mix(in srgb, var(--vast-dialog-surface) var(--vast-float-opacity), transparent) !important;
 }
 
-/* Notification toasts keep their tone tint; Transparency scales its alpha. */
-.vast-toast {
-  backdrop-filter: var(--vast-float-filter);
-}
-
-.vast-toast--info { background: linear-gradient(180deg, rgb(9 15 21 / var(--vast-float-alpha)), rgb(7 10 14 / calc(var(--vast-float-alpha) - 0.02))); }
-.vast-toast--success { background: linear-gradient(180deg, rgb(8 18 16 / var(--vast-float-alpha)), rgb(7 12 12 / calc(var(--vast-float-alpha) - 0.02))); }
-.vast-toast--warning { background: linear-gradient(180deg, rgb(24 17 10 / var(--vast-float-alpha)), rgb(12 10 8 / calc(var(--vast-float-alpha) - 0.02))); }
-.vast-toast--error { background: linear-gradient(180deg, rgb(24 10 12 / var(--vast-float-alpha)), rgb(12 8 9 / calc(var(--vast-float-alpha) - 0.02))); }
+/* Notification toasts use the floating surface (.vast-float); the tone is the icon's color. */
 
 /* Compact sidebar: the expand button, workspaces, New workspace, tabs and
    New tab are one kind of item, a centered 40px tile with the same states. */
@@ -4623,4 +4809,754 @@ html [data-sidebar-content='compact'] .sidebar-tile.sidebar-tile.is-active {
 
 .no-motion .horizontal-tab {
   transition: none;
+}
+
+/* Where a dragged tab will land: one line in the gap between two tabs
+   (horizontal, Purist and vertical strips). Positioned with a transform by
+   useTabReorderDrop; it glides between gaps and fades in and out. */
+.tab-drop-indicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 4;
+  pointer-events: none;
+  border-radius: var(--vast-radius-micro);
+  background: var(--vast-accent);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--vast-accent) 55%, transparent);
+  opacity: 0;
+  transition: opacity 90ms ease, transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.tab-drop-indicator[data-axis='x'] {
+  width: 2px;
+}
+
+.tab-drop-indicator[data-axis='y'] {
+  height: 2px;
+}
+
+.tab-drop-indicator[data-visible] {
+  opacity: 1;
+}
+
+.no-motion .tab-drop-indicator {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tab-drop-indicator {
+    transition: opacity 90ms ease;
+  }
+}
+
+/* The tab being dragged stays in place, dimmed, until it is dropped. */
+[data-tab-dragging] {
+  opacity: 0.4;
+}
+
+.horizontal-tab-surface {
+  transition: padding-inline-end var(--vast-motion-snap), border-color var(--vast-motion-snap),
+    background-color var(--vast-motion-snap), color var(--vast-motion-snap), box-shadow var(--vast-motion-snap);
+}
+
+.horizontal-tab.is-active .horizontal-tab-surface {
+  transition-property: padding-inline-end;
+}
+
+.horizontal-tab:is(:hover, :focus-within, .is-active) .horizontal-tab-surface {
+  padding-inline-end: 2.25rem;
+}
+
+.horizontal-tab-close,
+.workspace-menu-delete {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--vast-motion-snap), color var(--vast-motion-snap), background-color var(--vast-motion-snap);
+}
+
+.horizontal-tab:is(:hover, :focus-within, .is-active) .horizontal-tab-close,
+.workspace-menu-row:is(:hover, :focus-within) .workspace-menu-delete {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.workspace-menu-row:is(:hover, :focus-within) .workspace-menu-delete:disabled {
+  opacity: 0.2;
+}
+
+.workspace-menu-select {
+  transition: padding-inline-end var(--vast-motion-snap);
+}
+
+.workspace-menu-row:is(:hover, :focus-within) .workspace-menu-select {
+  padding-inline-end: 2.75rem;
+}
+
+/* Screen-sharing picker: Tab / Window / Entire screen. */
+.screen-share-tabs {
+  display: flex;
+  gap: 0.25rem;
+  border-bottom: 1px solid var(--vast-color-border-subtle);
+}
+
+.screen-share-tab {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0.6rem 0.75rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--vast-muted);
+  border-radius: var(--vast-radius-control) var(--vast-radius-control) 0 0;
+  transition: color var(--vast-motion-snap), background var(--vast-motion-snap);
+}
+
+.screen-share-tab:hover {
+  color: var(--vast-text);
+  background: var(--vast-color-state-hover);
+}
+
+.screen-share-tab.is-active {
+  color: var(--vast-accent);
+}
+
+.screen-share-tab.is-active::after {
+  content: '';
+  position: absolute;
+  inset: auto 0.75rem -1px;
+  height: 2px;
+  background: var(--vast-accent);
+}
+
+.screen-share-tab:focus-visible,
+.screen-share-option:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--vast-accent) 62%, transparent);
+  outline-offset: -2px;
+}
+
+.screen-share-panel {
+  height: min(22rem, 46vh);
+  border: 1px solid var(--vast-color-border-subtle);
+  border-radius: var(--vast-radius-card);
+  background: color-mix(in srgb, var(--vast-bg) 55%, transparent);
+  overflow: hidden;
+}
+
+.screen-share-tab-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  height: 100%;
+}
+
+.screen-share-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  padding: 0.375rem;
+  overflow-y: auto;
+  border-right: 1px solid var(--vast-color-border-subtle);
+}
+
+.screen-share-preview {
+  display: grid;
+  align-content: center;
+  padding: 0.75rem;
+  min-height: 0;
+}
+
+.screen-share-preview > * {
+  aspect-ratio: 16 / 9;
+  height: auto;
+  border-radius: var(--vast-radius-control);
+  background: color-mix(in srgb, var(--vast-text) 5%, transparent);
+  overflow: hidden;
+}
+
+.screen-share-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11.5rem, 1fr));
+  align-content: start;
+  gap: 0.5rem;
+  height: 100%;
+  padding: 0.5rem;
+  overflow-y: auto;
+}
+
+.screen-share-grid > .grid {
+  grid-column: 1 / -1;
+}
+
+.screen-share-option {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  width: 100%;
+  border: 1px solid transparent;
+  border-radius: var(--vast-radius-control);
+  text-align: left;
+  transition: background var(--vast-motion-snap), border-color var(--vast-motion-snap);
+}
+
+.screen-share-option--row {
+  padding: 0.5rem 0.625rem;
+}
+
+.screen-share-option--card {
+  padding: 0.5rem;
+}
+
+.screen-share-option:hover {
+  background: var(--vast-color-state-hover);
+}
+
+.screen-share-option.is-selected {
+  border-color: color-mix(in srgb, var(--vast-accent) 55%, transparent);
+  background: color-mix(in srgb, var(--vast-accent) 12%, transparent);
+}
+
+.screen-share-option__thumb {
+  display: block;
+  aspect-ratio: 16 / 9;
+  width: 100%;
+  border-radius: var(--vast-radius-micro);
+  background: color-mix(in srgb, var(--vast-text) 6%, transparent);
+  overflow: hidden;
+}
+
+.screen-share-audio {
+  display: flex;
+  align-items: center;
+  min-height: 2.75rem;
+  padding: 0.5rem 0.875rem;
+  border: 1px solid var(--vast-color-border-subtle);
+  border-radius: var(--vast-radius-card);
+}
+
+@media (max-width: 640px) {
+  .screen-share-tab-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+
+  .screen-share-list {
+    border-right: 0;
+    border-bottom: 1px solid var(--vast-color-border-subtle);
+  }
+
+  .screen-share-preview {
+    display: none;
+  }
+}
+
+/* A modal <dialog> that only lifts a ModalShell into the top layer (above a
+   full-screen tab): it adds no box of its own. */
+.vast-top-layer-dialog {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+  color: inherit;
+}
+
+.vast-top-layer-dialog::backdrop {
+  background: transparent;
+}
+
+/* Chrome-style exclusive-access bubble: "Press Esc to …". */
+.exclusive-access-bubble {
+  position: fixed;
+  inset: 1.25rem auto auto 50%;
+  z-index: 130;
+  width: auto;
+  height: auto;
+  margin: 0;
+  overflow: visible;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  max-width: calc(100vw - 2rem);
+  padding: 0.7rem 1.1rem;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: var(--vast-radius-card);
+  background: rgba(20, 20, 20, 0.92);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+  color: #f4f4f5;
+  font-size: 0.9rem;
+  line-height: 1.3;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(-50%, -0.5rem);
+  transition: opacity 220ms ease, transform 220ms ease;
+}
+
+.exclusive-access-bubble.is-visible {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+.no-motion .exclusive-access-bubble {
+  transition: none;
+}
+
+.exclusive-access-bubble__origin {
+  max-width: 18rem;
+  overflow: hidden;
+  color: rgba(244, 244, 245, 0.62);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.exclusive-access-bubble__key {
+  display: inline-block;
+  margin: 0 0.15rem;
+  padding: 0.1rem 0.45rem;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: var(--vast-radius-micro);
+  background: rgba(255, 255, 255, 0.08);
+  font: inherit;
+  font-weight: 600;
+}
+
+/* Password manager: account dropdown under login fields. */
+.password-suggestions {
+  position: fixed;
+  z-index: 60;
+  border: 1px solid var(--vast-color-border-default);
+  background: var(--vast-dialog-surface, var(--vast-panel));
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.42);
+  color: var(--vast-text);
+}
+
+.password-suggestions__item {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0.4rem 0.6rem;
+  border-radius: var(--vast-radius-control);
+  text-align: left;
+}
+
+.password-suggestions__item.is-highlighted,
+.password-suggestions__item:hover {
+  background: var(--vast-color-state-hover);
+}
+
+.password-suggestions__icon {
+  display: grid;
+  place-items: center;
+  width: 1.9rem;
+  height: 1.9rem;
+  flex: 0 0 auto;
+  border-radius: var(--vast-radius-checkbox);
+  background: color-mix(in srgb, var(--vast-text) 7%, transparent);
+  color: var(--vast-muted);
+}
+
+.password-suggestions__note {
+  padding: 0.35rem 0.6rem 0.4rem;
+  color: var(--vast-muted);
+  font-size: 0.75rem;
+}
+
+.password-suggestions__footer {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  width: 100%;
+  margin-top: 0.2rem;
+  padding: 0.55rem 0.6rem;
+  border-top: 1px solid var(--vast-color-border-subtle);
+  color: var(--vast-muted);
+  font-size: 0.8rem;
+  text-align: left;
+}
+
+.password-suggestions__footer:hover {
+  color: var(--vast-text);
+}
+
+/* "Save password?" bubble under the key icon. */
+.password-bubble {
+  position: fixed;
+  z-index: 70;
+  width: min(22rem, calc(100vw - 1.5rem));
+  padding: 1rem;
+  border: 1px solid var(--vast-color-border-default);
+  border-radius: var(--vast-radius-panel);
+  background: var(--vast-dialog-surface, var(--vast-panel));
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.45);
+  color: var(--vast-text);
+}
+
+.password-bubble__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.password-bubble__title {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.password-bubble__close {
+  display: grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: var(--vast-radius-checkbox);
+  color: var(--vast-muted);
+}
+
+.password-bubble__close:hover {
+  background: var(--vast-color-state-hover);
+  color: var(--vast-text);
+}
+
+.password-bubble__text {
+  margin-top: 0.35rem;
+  color: var(--vast-muted);
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.password-bubble__field {
+  display: grid;
+  gap: 0.25rem;
+  margin-top: 0.75rem;
+  color: var(--vast-muted);
+  font-size: 0.72rem;
+  font-weight: 500;
+}
+
+.password-bubble__field input,
+.password-dialog__input,
+.passwords-input {
+  width: 100%;
+  min-width: 0;
+  height: 2.2rem;
+  padding: 0 0.7rem;
+  border: 1px solid var(--vast-color-border-default);
+  border-radius: var(--vast-radius-control);
+  background: color-mix(in srgb, var(--vast-bg) 70%, transparent);
+  color: var(--vast-text);
+  font-size: 0.85rem;
+  outline: none;
+}
+
+.password-bubble__field input:focus,
+.password-dialog__input:focus,
+.passwords-input:focus {
+  border-color: color-mix(in srgb, var(--vast-accent) 60%, transparent);
+}
+
+.password-dialog__input {
+  display: block;
+  margin-top: 0.3rem;
+}
+
+/* "Remember" and "Forget" in the site sign-in dialog: small, beside the buttons. */
+.password-dialog__remember {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.8rem;
+  color: var(--vast-text);
+  cursor: pointer;
+  user-select: none;
+}
+
+.password-dialog__remember input {
+  appearance: none;
+  display: grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  border: 1px solid var(--vast-color-border-default);
+  border-radius: var(--vast-radius-checkbox);
+  background: transparent;
+  cursor: pointer;
+  transition: background-color var(--vast-motion-snap), border-color var(--vast-motion-snap);
+}
+
+.password-dialog__remember input:checked {
+  border-color: var(--vast-accent);
+  background: var(--vast-accent);
+}
+
+.password-dialog__remember input:checked::after {
+  content: '';
+  width: 4px;
+  height: 8px;
+  margin-top: -2px;
+  border: solid #000;
+  border-width: 0 1.6px 1.6px 0;
+  transform: rotate(45deg);
+}
+
+.password-dialog__remember input:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--vast-accent) 60%, transparent);
+  outline-offset: 2px;
+}
+
+.password-dialog__forget {
+  font-size: 0.8rem;
+  color: var(--vast-muted);
+  transition: color var(--vast-motion-snap);
+}
+
+.password-dialog__forget:hover,
+.password-dialog__forget:focus-visible {
+  color: rgb(253 164 175);
+}
+
+textarea.passwords-input {
+  height: auto;
+  padding: 0.5rem 0.7rem;
+}
+
+.password-bubble__password {
+  position: relative;
+  display: block;
+}
+
+.password-bubble__password input {
+  padding-right: 2.4rem;
+}
+
+.password-bubble__password button {
+  position: absolute;
+  top: 50%;
+  right: 0.45rem;
+  display: grid;
+  place-items: center;
+  width: 1.6rem;
+  height: 1.6rem;
+  transform: translateY(-50%);
+  border-radius: var(--vast-radius-checkbox);
+  color: var(--vast-muted);
+}
+
+.password-bubble__error {
+  margin-top: 0.6rem;
+  color: rgb(254 202 202);
+  font-size: 0.78rem;
+}
+
+.password-bubble__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}
+
+.password-certificate {
+  display: block;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--vast-color-border-subtle);
+  border-radius: var(--vast-radius-control);
+  cursor: pointer;
+}
+
+.password-certificate.is-selected {
+  border-color: color-mix(in srgb, var(--vast-accent) 55%, transparent);
+  background: color-mix(in srgb, var(--vast-accent) 10%, transparent);
+}
+
+/* vast://passwords */
+.passwords-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.55rem 0.6rem;
+  border-radius: var(--vast-radius-control);
+}
+
+.passwords-row:hover {
+  background: var(--vast-color-state-hover);
+}
+
+.passwords-row--editing {
+  display: block;
+  background: color-mix(in srgb, var(--vast-text) 4%, transparent);
+}
+
+.passwords-label {
+  display: grid;
+  gap: 0.25rem;
+  color: var(--vast-muted);
+  font-size: 0.72rem;
+  font-weight: 500;
+}
+
+.passwords-tag {
+  flex: 0 0 auto;
+  padding: 0.05rem 0.45rem;
+  border: 1px solid var(--vast-color-border-subtle);
+  border-radius: var(--vast-radius-checkbox);
+  color: var(--vast-muted);
+  font-size: 0.68rem;
+}
+
+.passwords-tag--warn {
+  border-color: rgba(251, 191, 36, 0.3);
+  color: rgb(253 230 138);
+}
+
+.passwords-icon-button {
+  display: grid;
+  place-items: center;
+  min-width: 2rem;
+  height: 2rem;
+  padding: 0 0.3rem;
+  border-radius: var(--vast-radius-checkbox);
+  color: var(--vast-muted);
+}
+
+.passwords-icon-button:hover {
+  background: var(--vast-color-state-hover);
+  color: var(--vast-text);
+}
+
+.passwords-icon-button--danger:hover {
+  color: rgb(254 202 202);
+}
+
+.passwords-search {
+  display: flex;
+  flex: 1 1 16rem;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  height: 2.3rem;
+  padding: 0 0.75rem;
+  border: 1px solid var(--vast-color-border-default);
+  border-radius: var(--vast-radius-control);
+  background: color-mix(in srgb, var(--vast-bg) 70%, transparent);
+}
+
+.passwords-search input {
+  min-width: 0;
+  flex: 1;
+  background: transparent;
+  color: var(--vast-text);
+  font-size: 0.85rem;
+  outline: none;
+}
+
+/* ---------------------------------------------------------------
+   Menu surfaces: rows fit the corners at every corner-radius setting.
+
+   A row is concentric with the menu when
+     row radius = menu radius - inset - border.
+   A row can't be rounder than half its height (the browser would clamp it
+   and break the fit), so the row radius is capped there, the inset grows a
+   little at large settings to keep the menu close to the chosen radius,
+   and the menu corner is then derived from the row so the two always
+   share a centre (at the smallest settings rows keep a small floor). Each surface sets only its row height and inset range.
+
+   Menus reserve no scrollbar space unless they actually scroll.
+   --------------------------------------------------------------- */
+.vast-menu-surface {
+  --vast-menu-outer-target: var(--vast-radius-card);
+  --vast-menu-border: 1px;
+  --vast-menu-row-height: 1.85rem;
+  --vast-menu-inset-min: 0.25rem;
+  --vast-menu-inset-max: 0.5rem;
+  --vast-menu-inset: clamp(
+    var(--vast-menu-inset-min),
+    calc(var(--vast-menu-outer-target) - var(--vast-menu-row-height) / 2 - var(--vast-menu-border)),
+    var(--vast-menu-inset-max)
+  );
+  /* At small settings the exact value reaches zero and rows turn square in a
+     still-rounded menu; a floor of 40% of the menu radius keeps them soft
+     there. From medium settings up the exact concentric value is larger. */
+  --vast-menu-row-radius: min(
+    calc(var(--vast-menu-row-height) / 2),
+    max(
+      calc(var(--vast-menu-outer-target) * 0.4),
+      calc(var(--vast-menu-outer-target) - var(--vast-menu-inset) - var(--vast-menu-border))
+    )
+  );
+  border-radius: min(
+    var(--vast-menu-outer-target),
+    calc(var(--vast-menu-row-radius) + var(--vast-menu-inset) + var(--vast-menu-border))
+  );
+  padding: var(--vast-menu-inset);
+  scrollbar-gutter: auto;
+}
+
+.vast-menu-surface .vast-menu-item,
+.vast-menu-surface .vast-menu-row {
+  border-radius: var(--vast-menu-row-radius);
+}
+
+/* A row inside a group that adds its own 0.5rem inset. */
+.vast-menu-surface .vast-menu-row.is-nested {
+  border-radius: max(0px, calc(var(--vast-menu-row-radius) - 0.5rem));
+}
+
+/* Surfaces whose rows are taller, or that sit inside another panel. */
+.browser-tools-menu.vast-menu-surface {
+  --vast-menu-row-height: 2.25rem;
+  --vast-menu-inset-min: 0.5rem;
+  --vast-menu-inset-max: 0.625rem;
+}
+
+.bookmark-menu.vast-menu-surface,
+.workspace-menu.vast-menu-surface,
+.tab-overflow-menu.vast-menu-surface {
+  --vast-menu-row-height: 2.5rem;
+  --vast-menu-inset-min: 0.5rem;
+  --vast-menu-inset-max: 0.625rem;
+}
+
+.tab-group-menu.vast-menu-surface {
+  --vast-menu-row-height: 2.25rem;
+  --vast-menu-inset-min: 0.5rem;
+  --vast-menu-inset-max: 0.625rem;
+}
+
+.extensions-toolbar-actions.vast-menu-surface {
+  --vast-menu-outer-target: var(--vast-radius-control);
+  --vast-menu-inset-min: 0.375rem;
+  --vast-menu-inset-max: 0.375rem;
+}
+
+.prompt-choice-list.vast-menu-surface {
+  --vast-menu-row-height: 2.25rem;
+}
+
+.site-info-panel.vast-menu-surface {
+  --vast-menu-row-height: 2.125rem;
+  --vast-menu-inset-min: 0.75rem;
+  --vast-menu-inset-max: 0.75rem;
+}
+
+.password-suggestions.vast-menu-surface {
+  --vast-menu-row-height: 2.75rem;
+  --vast-menu-inset-min: 0.3rem;
+}
+
+/* Floating menus and lists never keep an empty scrollbar track: the global
+   stable gutter is for pages and panels whose content grows. */
+[role='menu'],
+[role='listbox'],
+.vast-float[class*='overflow-y-auto'],
+.vast-float [class*='overflow-y-auto'] {
+  scrollbar-gutter: auto;
 }

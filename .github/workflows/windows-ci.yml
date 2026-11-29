@@ -39,6 +39,9 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 180
     env:
+      # CI desktops are disposable: test windows stay on screen there, as
+      # off-screen test windows made the e2e suites time out on hosted runners.
+      VAST_TEST_WINDOW_MODE: foreground
       VAST_RELEASE_CHANNEL: dev
       VAST_PRIVATE_BUILD: '1'
       VAST_RELAY_ENABLED: '0'

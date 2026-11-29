@@ -1,4 +1,5 @@
 import { INTERNAL_NEW_TAB_URL, INTERNAL_UNSUPPORTED_EXTENSION_STORE_URL } from './constants.ts'
+import { isLocalFileTabUrl, isViewSourceWebUrl } from './local-files.ts'
 
 const BLOCKED_TOP_LEVEL_HOSTS = new Set(['chromewebstore.google.com'])
 let cwsNavigationEnabled = false
@@ -43,6 +44,8 @@ export function routeTopLevelNavigationUrl(rawUrl: string): string {
 export function sanitizeRestoredTopLevelUrl(rawUrl: string): string {
   const routed = routeTopLevelNavigationUrl(rawUrl)
   if (routed.startsWith('vast://')) return routed
+  // Local tabs restore through their persisted folder grant.
+  if (isLocalFileTabUrl(routed) || isViewSourceWebUrl(routed)) return routed
   try {
     const protocol = new URL(routed).protocol
     return protocol === 'http:' || protocol === 'https:' ? routed : INTERNAL_NEW_TAB_URL

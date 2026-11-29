@@ -1,5 +1,6 @@
 import { dialog, type BrowserWindow, type WebContents } from 'electron/main'
 import { randomUUID } from 'node:crypto'
+import { confirmUnloadForWindow } from '../unload-guard'
 
 interface PendingClose {
   window: BrowserWindow
@@ -66,6 +67,8 @@ export class WindowCloseCoordinator {
   }
 
   private async closeAfterFlush(window: BrowserWindow): Promise<void> {
+    // Pages with unsaved work ask "Leave site?" first; Stay keeps the window.
+    if (!(await confirmUnloadForWindow(window))) return
     while (!window.isDestroyed()) {
       const result = await this.requestFlush(window)
       if (result.ok) {

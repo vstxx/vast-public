@@ -57,7 +57,7 @@ test('Vast dropdown keeps menus above clipped surfaces and supports keyboard int
 
 test('Vast dropdown uses concentric radii and aligned trigger and option content', () => {
   assert.match(stylesSource, /--vast-select-menu-padding:\s*0\.35rem/)
-  assert.match(stylesSource, /--vast-select-outer-radius:\s*calc\(var\(--vast-select-inner-radius\) \+ var\(--vast-select-menu-padding\)\)/)
+  assert.match(stylesSource, /--vast-select-outer-radius:\s*calc\(var\(--vast-select-inner-radius\) \+ var\(--vast-select-menu-padding\) \+ 1px\)/)
   assert.match(stylesSource, /\.vast-select-menu\s*\{[\s\S]*?border-radius:\s*var\(--vast-select-outer-radius\)/)
   assert.match(stylesSource, /\.vast-select-option\s*\{[\s\S]*?padding:\s*0\.55rem calc\(0\.8rem - var\(--vast-select-menu-padding\)\)/)
   assert.match(selectSource, /className="vast-select-trailing-icon"/)
@@ -108,4 +108,15 @@ test('all primary settings labels use the shared row-label font size', () => {
 test('legacy one-off settings and PDF dropdown styles are gone', () => {
   assert.doesNotMatch(stylesSource, /\.settings-select-(?:button|menu|option)\b/)
   assert.doesNotMatch(stylesSource, /\.pdf-select-(?:button|menu|option)\b/)
+})
+
+test('menu rows stay concentric with their menu at every corner radius, and menus keep no empty scrollbar track', () => {
+  const surface = stylesSource.match(/\.vast-menu-surface \{[\s\S]*?\n\}/)?.[0] ?? ''
+  // row = menu - inset - border, capped at half the row height; the menu corner follows the row.
+  assert.match(surface, /calc\(var\(--vast-menu-outer-target\) - var\(--vast-menu-inset\) - var\(--vast-menu-border\)\)/)
+  assert.match(surface, /calc\(var\(--vast-menu-row-height\) \/ 2\)/)
+  assert.match(surface, /border-radius: min\(\s*var\(--vast-menu-outer-target\),\s*calc\(var\(--vast-menu-row-radius\) \+ var\(--vast-menu-inset\) \+ var\(--vast-menu-border\)\)/)
+  assert.match(surface, /scrollbar-gutter: auto/)
+  assert.match(stylesSource, /\.vast-menu-surface \.vast-menu-item,\s*\.vast-menu-surface \.vast-menu-row \{\s*border-radius: var\(--vast-menu-row-radius\)/)
+  assert.match(stylesSource, /\[role='menu'\],\s*\[role='listbox'\],[\s\S]*?\{\s*scrollbar-gutter: auto;/)
 })

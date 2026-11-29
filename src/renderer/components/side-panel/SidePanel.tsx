@@ -828,8 +828,14 @@ function DownloadsPanel(): JSX.Element {
                 </div>
               </>
             )}
-            {item.state !== 'progressing' && item.state !== 'completed' && (
-              <button type="button" onClick={() => void window.vast.downloads.retry(item.id)} className="vast-button vast-button--secondary vast-button--sm mt-3 h-8 px-2.5"><RotateCcw className="h-3.5 w-3.5" />Retry</button>
+            {item.state === 'interrupted' && item.canResume && (
+              <div className="mt-3 flex gap-2">
+                <button type="button" onClick={() => void window.vast.downloads.resume(item.id)} className="vast-button vast-button--secondary vast-button--sm h-8 px-2.5"><Play className="h-3.5 w-3.5" />Resume</button>
+                <button type="button" onClick={() => void window.vast.downloads.cancel(item.id)} className="vast-button vast-button--danger vast-button--sm h-8 px-2.5"><X className="h-3.5 w-3.5" />Cancel</button>
+              </div>
+            )}
+            {item.state !== 'progressing' && item.state !== 'completed' && !(item.state === 'interrupted' && item.canResume) && (
+              <button type="button" onClick={() => void window.vast.downloads.retry(item.id)} title="Starts the download over" className="vast-button vast-button--secondary vast-button--sm mt-3 h-8 px-2.5"><RotateCcw className="h-3.5 w-3.5" />Download again</button>
             )}
             {item.state === 'completed' && (
               <div className="mt-3 rounded-control border border-white/[0.07] bg-black/15 p-2.5">

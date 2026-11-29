@@ -250,16 +250,16 @@ export function NotesPage(): JSX.Element {
   }
 
   return (
-    <div className="labs-page-surface h-full min-h-0 overflow-y-auto overflow-x-hidden bg-[#070707] p-6 text-white" data-testid="notes-page">
+    <div className="labs-page-surface h-full min-h-0 overflow-y-auto overflow-x-hidden bg-[#070707] p-6 text-white xl:overflow-y-hidden" data-testid="notes-page">
       <div
-        className="mx-auto grid max-w-[1920px] gap-4 transition-[grid-template-columns] duration-200 ease-out motion-reduce:transition-none xl:grid-cols-[var(--notes-list)_minmax(0,1fr)_var(--notes-details)]"
+        className="mx-auto grid max-w-[1920px] gap-4 transition-[grid-template-columns] duration-200 ease-out motion-reduce:transition-none xl:h-full xl:grid-cols-[var(--notes-list)_minmax(0,1fr)_var(--notes-details)] xl:grid-rows-[minmax(0,1fr)]"
         style={{ '--notes-list': panels.list ? '340px' : PANEL_RAIL, '--notes-details': selected && panels.details ? '340px' : PANEL_RAIL } as CSSProperties}
         data-testid="notes-layout"
       >
         {panels.list ? (
-          <section id="notes-list-panel" className="vast-glass-panel min-w-0 overflow-hidden rounded-panel p-5" data-testid="notes-list-panel">
+          <section id="notes-list-panel" className="vast-glass-panel min-w-0 overflow-hidden rounded-panel p-5 xl:flex xl:min-h-0 xl:flex-col" data-testid="notes-list-panel">
             {/* A fixed inner width clips, rather than reflows, while the column animates. */}
-            <div className="xl:min-w-[300px]">
+            <div className="xl:flex xl:min-h-0 xl:min-w-[300px] xl:flex-1 xl:flex-col">
               <div className="mb-5 flex items-center justify-between gap-2">
                 <h1 className="text-3xl font-semibold">Notes</h1>
                 <div className="flex items-center gap-1.5">
@@ -279,7 +279,7 @@ export function NotesPage(): JSX.Element {
                   <button key={tag} type="button" onClick={() => setTagFilter((value) => (value === tag ? '' : tag))} className={`vast-button ${tagFilter === tag ? 'vast-button--selected' : 'vast-button--ghost'} vast-button--xs`}>#{tag}</button>
                 ))}
               </div>
-              <div className="space-y-2">
+              <div className="space-y-2 xl:-mr-2 xl:min-h-0 xl:flex-1 xl:overflow-y-auto xl:overscroll-contain xl:pr-2" data-testid="notes-list-scroller">
                 {filtered.map((note) => (
                   <button key={note.id} type="button" onClick={() => setSelectedId(note.id)} className={`w-full rounded-card p-3 text-left transition ${selected?.id === note.id ? 'bg-white/10' : 'hover:bg-white/5.5'}`}>
                     <div className="flex items-center gap-2">
@@ -293,7 +293,7 @@ export function NotesPage(): JSX.Element {
                     </div>
                   </button>
                 ))}
-                {filtered.length === 0 && <div className="rounded-panel border border-dashed border-white/10 p-8 text-center text-sm text-vast-soft">No notes match this view.</div>}
+                {filtered.length === 0 && notes.length > 0 && <div className="p-8 text-center text-sm text-vast-soft">No notes match this view.</div>}
               </div>
             </div>
           </section>
@@ -305,7 +305,7 @@ export function NotesPage(): JSX.Element {
           </nav>
         )}
 
-        <section className={`vast-glass-panel flex min-h-[720px] min-w-0 flex-col rounded-panel p-5 ${selected ? '' : 'xl:col-span-2'}`} data-testid="notes-editor-panel">
+        <section className={`vast-glass-panel flex min-h-[720px] min-w-0 flex-col rounded-panel p-5 xl:min-h-0 ${selected ? '' : 'xl:col-span-2'}`} data-testid="notes-editor-panel">
           {selected ? (
             <div className="flex min-h-0 flex-1 flex-col">
               <div className="mb-3 flex items-center gap-3">
@@ -325,7 +325,7 @@ export function NotesPage(): JSX.Element {
                   <button type="button" onClick={() => { void removeSelected() }} className="vast-button vast-button--danger vast-button--sm min-w-0 justify-center"><Trash2 className="h-4 w-4" />Delete</button>
                 </div>
               </div>
-              <textarea value={selected.body} onChange={(event) => updateBody(event.target.value)} placeholder="Write Markdown. Use # headings, **bold**, lists, quotes, links, and fenced code." className="min-h-[420px] flex-1 resize-none rounded-panel border border-white/10 bg-black/22 p-5 text-base leading-8 text-white outline-hidden focus:border-vast-cyan/35" data-testid="note-body-input" />
+              <textarea value={selected.body} onChange={(event) => updateBody(event.target.value)} placeholder="Write Markdown. Use # headings, **bold**, lists, quotes, links, and fenced code." className="min-h-[420px] flex-1 resize-none overscroll-contain xl:min-h-0 rounded-panel border border-white/10 bg-black/22 p-5 text-base leading-8 text-white outline-hidden focus:border-vast-cyan/35" data-testid="note-body-input" />
             </div>
           ) : (
             <div className="grid flex-1 place-items-center text-center">
@@ -335,7 +335,7 @@ export function NotesPage(): JSX.Element {
         </section>
 
         {selected && (panels.details ? (
-          <aside id="notes-details-panel" aria-label="Note details" className="vast-glass-panel min-w-0 overflow-hidden rounded-panel p-4" data-testid="notes-details-panel">
+          <aside id="notes-details-panel" aria-label="Note details" className="vast-glass-panel min-w-0 overflow-hidden rounded-panel p-4 xl:min-h-0 xl:overflow-y-auto xl:overscroll-contain" data-testid="notes-details-panel">
             <div className="space-y-4 xl:min-w-[308px]">
               <div className="flex items-center justify-between gap-2 pl-1">
                 <h2 className="text-sm font-semibold text-vast-soft">Details</h2>

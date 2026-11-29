@@ -3,7 +3,7 @@ import { isLikelyCallUrl } from '../../../shared/call-protection'
 import type { BrowserSettings, ID, Tab } from '../../../shared/types'
 import { isInternalUrl } from '../../lib/url'
 import { useBrowserStore } from '../../store/browser-store'
-import { hasInactiveRetentionCandidates, isInactiveTabEligibleForRetention, isTabRetainedWithoutAutomaticHibernation, sameTabRetentionInputs } from '../../store/tab-lifecycle'
+import { hasInactiveRetentionCandidates, isTabRetainedWithoutAutomaticHibernation, planRetainedTabIds, sameTabRetentionInputs } from '../../store/tab-lifecycle'
 
 interface EffectiveRamSettings {
   ramLimitMb: number
@@ -51,6 +51,8 @@ export function useTabRetentionController({
   const [actualWorkingSetMb, setActualWorkingSetMb] = useState(0)
   const [mediaActiveTabIds, setMediaActiveTabIds] = useState<Set<ID>>(() => new Set())
   const [captureActiveWebContentsIds, setCaptureActiveWebContentsIds] = useState<Set<number>>(() => new Set())
+  // Pages with unsaved form input are never discarded (Chrome's form-interaction protection).
+  const [unsavedWebContentsIds, setUnsavedWebContentsIds] = useState<Set<number>>(() => new Set())
   const retentionTabsRef = useRef(tabs)
   if (!sameTabRetentionInputs(tabs, retentionTabsRef.current)) retentionTabsRef.current = tabs
   const retentionTabs = retentionTabsRef.current
@@ -107,6 +109,32 @@ export function useTabRetentionController({
     []
   )
 
+  useEffect(
+    () => window.vast.browser.onUnloadProtection(({ webContentsId, active }) => {
+      setUnsavedWebContentsIds((current) => {
+        if (active === current.has(webContentsId)) return current
+        const next = new Set(current)
+        if (active) next.add(webContentsId)
+        else next.delete(webContentsId)
+        return next
+      })
+    }),
+    []
+  )
+
+  const unsavedTabIds = useMemo(() => {
+    const protectedIds = new Set<ID>()
+    if (unsavedWebContentsIds.size === 0) return protectedIds
+    for (const [tabId, webview] of webviews.current) {
+      try {
+        if (unsavedWebContentsIds.has(webview.getWebContentsId())) protectedIds.add(tabId)
+      } catch {
+        // The guest is gone.
+      }
+    }
+    return protectedIds
+  }, [unsavedWebContentsIds, retentionTabs, webviews])
+
   const captureActiveTabIds = useMemo(() => {
     const protectedIds = new Set<ID>()
     for (const [tabId, webview] of webviews.current) {
@@ -136,7 +164,6 @@ export function useTabRetentionController({
     if (previous?.size === callProtectedTabIds.size &&
       [...callProtectedTabIds].every((id) => previous.has(id))) return
     appliedCallProtectionRef.current = callProtectedTabIds
-    setKeepAwakeTabIds([...callProtectedTabIds])
     for (const [tabId, webview] of webviews.current) {
       try {
         void window.vast.browser.setKeepAwake(webview.getWebContentsId(), callProtectedTabIds.has(tabId))
@@ -144,7 +171,13 @@ export function useTabRetentionController({
         // A guest can be destroyed between protection reconciliation and IPC.
       }
     }
-  }, [callProtectedTabIds, setKeepAwakeTabIds, webviews])
+  }, [callProtectedTabIds, webviews])
+
+  // Smart Unload skips calls, capture and unsaved forms; only calls and
+  // capture also stop background throttling (above).
+  useEffect(() => {
+    setKeepAwakeTabIds([...new Set([...callProtectedTabIds, ...unsavedTabIds])])
+  }, [callProtectedTabIds, unsavedTabIds, setKeepAwakeTabIds])
 
   useEffect(() => () => {
     setKeepAwakeTabIds([])
@@ -157,39 +190,40 @@ export function useTabRetentionController({
     }
   }, [setKeepAwakeTabIds, webviews])
 
+  // When each tab last left the screen. lastAccessedAt only moves when a tab
+  // is activated, so without this a tab read for half an hour would look idle
+  // for half an hour the moment someone switched away from it.
+  const releasedAtRef = useRef(new Map<ID, number>())
+  const previousVisibleRef = useRef<ReadonlySet<ID>>(visibleIdSet)
+  if (previousVisibleRef.current !== visibleIdSet) {
+    const now = Date.now()
+    for (const id of previousVisibleRef.current) {
+      if (!visibleIdSet.has(id)) releasedAtRef.current.set(id, now)
+    }
+    previousVisibleRef.current = visibleIdSet
+  }
+
   const retainedWebTabIds = useMemo(() => {
     const webCandidates = retentionTabs.filter((tab) => !isInternalUrl(tab.url))
     if (!hibernateInactiveTabs) return new Set(webCandidates
       .filter((tab) => isTabRetainedWithoutAutomaticHibernation(tab, visibleIdSet))
       .map((tab) => tab.id))
-    const callRetainedIds = webCandidates.filter((tab) => callProtectedTabIds.has(tab.id)).map((tab) => tab.id)
-    const pinnedRetainedIds = ramSettings.keepPinnedTabsAwake
-      ? webCandidates.filter((tab) => tab.pinned && tab.status !== 'error').map((tab) => tab.id)
-      : []
-    const retained = new Set<ID>([...visibleIds, ...callRetainedIds, ...pinnedRetainedIds])
-    const restCandidates = webCandidates
-      .filter((tab) => !retained.has(tab.id) && isInactiveTabEligibleForRetention(tab))
-      .sort((a, b) => b.lastAccessedAt - a.lastAccessedAt)
-    const pinnedFirst = (candidates: Tab[]): Tab[] => ramSettings.keepPinnedTabsAwake
-      ? [...candidates.filter((tab) => tab.pinned), ...candidates.filter((tab) => !tab.pinned)]
-      : candidates
-    // Within the hibernate window a hidden tab keeps its webview mounted. Past
-    // the discard deadline it is always unloaded; between the two it only
-    // stays mounted while awake slots remain.
-    const hibernatingCandidates = pinnedFirst(restCandidates.filter((tab) => ramClock - tab.lastAccessedAt <= effectiveRam.hibernateAfterMs))
-    const idleFillCandidates = pinnedFirst(restCandidates.filter((tab) => {
-      const idleMs = ramClock - tab.lastAccessedAt
-      return idleMs > effectiveRam.hibernateAfterMs && idleMs <= effectiveRam.discardAfterMs
-    }))
-    const memoryPressureSlots = actualWorkingSetMb > effectiveRam.ramLimitMb
-      ? Math.ceil((actualWorkingSetMb - effectiveRam.ramLimitMb) / 384)
-      : 0
-    const actualMetricLimit = Math.max(retained.size, effectiveRam.maxAwakeWebviews - memoryPressureSlots)
-    for (const tab of [...hibernatingCandidates, ...idleFillCandidates]) {
-      if (retained.size >= actualMetricLimit) break
-      retained.add(tab.id)
-    }
-    return retained
+    const releasedAt = releasedAtRef.current
+    return planRetainedTabIds({
+      tabs: webCandidates,
+      visibleIds,
+      protectedIds: callProtectedTabIds,
+      keepPinnedTabsAwake: ramSettings.keepPinnedTabsAwake,
+      // Never older than a release recorded since the last clock tick.
+      now: Math.max(ramClock, ...releasedAt.values()),
+      recency: (tab) => Math.max(tab.lastAccessedAt, releasedAt.get(tab.id) ?? 0),
+      hibernateAfterMs: effectiveRam.hibernateAfterMs,
+      discardAfterMs: effectiveRam.discardAfterMs,
+      maxAwakeWebviews: effectiveRam.maxAwakeWebviews,
+      memoryPressureSlots: actualWorkingSetMb > effectiveRam.ramLimitMb
+        ? Math.ceil((actualWorkingSetMb - effectiveRam.ramLimitMb) / 384)
+        : 0
+    })
   }, [actualWorkingSetMb, callProtectedTabIds, effectiveRam, hibernateInactiveTabs, ramClock, ramSettings.keepPinnedTabsAwake, retentionTabs, visibleIdSet, visibleIds])
 
   const webTabs = useMemo(
@@ -203,6 +237,11 @@ export function useTabRetentionController({
   )
 
   useEffect(() => {
+    const releasedAt = releasedAtRef.current
+    if (releasedAt.size > 0) {
+      const open = new Set(retentionTabs.map((tab) => tab.id))
+      for (const id of releasedAt.keys()) if (!open.has(id)) releasedAt.delete(id)
+    }
     const updates: Array<{ id: ID; lifecycle: Tab['lifecycle'] }> = []
     for (const tab of retentionTabs) {
       if (isInternalUrl(tab.url)) continue

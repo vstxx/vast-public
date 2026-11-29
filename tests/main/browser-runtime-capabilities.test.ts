@@ -45,7 +45,7 @@ test('application CSP is never injected into ordinary loopback websites', () => 
 })
 
 test('camera, microphone, screen share, media playback and call pages protect tabs from every unload path', () => {
-  assert.match(sessionsSource, /protectGuestMediaCapture\(webContents\)/)
+  assert.match(sessionsSource, /onMediaGranted: \(contents\) => protectGuestMediaCapture\(contents\)/)
   assert.match(sessionsSource, /protectGuestMediaCapture\(requestingContents\)/)
   assert.match(browserRuntimeSource, /media-started-playing/)
   assert.match(browserRuntimeSource, /captureActiveWebContentsIds/)

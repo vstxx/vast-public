@@ -27,7 +27,7 @@ function run(label, args) {
 for (const script of ['release:version-check', 'audit:ci', 'license:gpl:check', 'lint', 'test', 'test:store', 'test:release']) run(`npm run ${script}`, [npm, 'run', script])
 run('npm run check --prefix relay', [npm, 'run', 'check', '--prefix', 'relay'])
 run('npm run build:signer --prefix extensions-hub', [npm, 'run', 'build:signer', '--prefix', 'extensions-hub'])
-for (const script of ['hub:typecheck', 'hub:test', 'hub:build', 'extension:adblock:typecheck', 'test:electron-version', 'updater:stage', 'test:updater', 'test:fuses:integration', 'test:cookie-encryption', 'release:audit', 'test:extensions:e2e', 'test:extensions:native-e2e', 'test:adblock:extension-e2e', 'test:app', 'test:updater:background', 'build:obfuscated']) run(`npm run ${script}`, [npm, 'run', script])
+for (const script of ['hub:typecheck', 'hub:test', 'hub:build', 'extension:adblock:typecheck', 'test:electron-version', 'updater:stage', 'test:updater', 'test:fuses:integration', 'test:cookie-encryption', 'release:audit', 'test:extensions:e2e', 'test:extensions:native-e2e', 'test:adblock:extension-e2e', 'test:app', 'test:updater:background', 'build:release']) run(`npm run ${script}`, [npm, 'run', script])
 run('node scripts/secret-scan.cjs', [join(root, 'scripts/secret-scan.cjs')])
 const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' })
 env.VAST_RELEASE_COMMIT = head.stdout.trim()

@@ -34,7 +34,7 @@ const SPECS: Record<Exclude<MotionKind, 'backdrop'>, Record<Exclude<MotionLevel,
   // Translation and opacity only: for containers that may host web content.
   popover: { standard: { duration: 150, distance: 4, scale: 1 }, enhanced: { duration: 185, distance: 6, scale: 1 } },
   context: { standard: { duration: 130, distance: 3, scale: 0.98 }, enhanced: { duration: 165, distance: 4, scale: 0.975 } },
-  suggest: { standard: { duration: 140, distance: 4, scale: 1 }, enhanced: { duration: 180, distance: 6, scale: 0.995 } },
+  suggest: { standard: { duration: 140, distance: 0, scale: 1 }, enhanced: { duration: 180, distance: 0, scale: 1 } },
   find: { standard: { duration: 150, distance: 6, scale: 0.98 }, enhanced: { duration: 190, distance: 8, scale: 0.97 } },
   dialog: { standard: { duration: 220, distance: 8, scale: 0.985 }, enhanced: { duration: 280, distance: 12, scale: 0.98 } },
   panel: { standard: { duration: 210, distance: 12, scale: 1 }, enhanced: { duration: 265, distance: 16, scale: 0.99 } },

@@ -53,12 +53,12 @@ test('background blur only changes the backdrop behind dialogs', () => {
   assert.equal(style(0)['--vast-float-opacity'], style(100)['--vast-float-opacity'])
 })
 
-test('dim surfaces take the surface tint only when it differs from the default', () => {
+test('theme surfaces take the surface tint only when it differs from the default', () => {
   const neutral = appearanceStyle(DEFAULT_SETTINGS) as Record<string, string>
-  assert.equal(neutral['--vast-dim-surface-tint-mix'], '0%')
+  assert.equal(neutral['--vast-surface-tint-mix'], '0%')
   const tinted = structuredClone(DEFAULT_SETTINGS)
   tinted.appearance.surfaceTintColor = '#2a6bff'
-  assert.equal((appearanceStyle(tinted) as Record<string, string>)['--vast-dim-surface-tint-mix'], '22%')
+  assert.equal((appearanceStyle(tinted) as Record<string, string>)['--vast-surface-tint-mix'], '22%')
 })
 
 test('cyan utilities and the glow shadow are the accent color', async () => {

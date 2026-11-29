@@ -2,14 +2,14 @@
 // Local, manually invoked update of this machine's existing Vast installation.
 // This never creates a feed, signs a release, or publishes an artifact.
 const { execFileSync, spawnSync } = require('node:child_process')
-const { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } = require('node:fs')
+const { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } = require('node:fs')
 const { join, resolve } = require('node:path')
 const asar = require('@electron/asar')
 const {
   resolveDailyProfile, assertAlphaMetadata, assertOutside,
   createPayloadManifest, verifyPayloadManifest
 } = require('./local-alpha-update-utils.cjs')
-const { DEFAULT_LOCAL_ALPHA_VERSION, assertLocalAlphaVersion } = require('./local-alpha-version.cjs')
+const { DEFAULT_LOCAL_ALPHA_VERSION, LOCAL_BUILD_CHANNELS, assertLocalAlphaVersion } = require('./local-alpha-version.cjs')
 
 const root = resolve(__dirname, '..')
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
@@ -18,9 +18,13 @@ const payloadPath = join(root, 'release', 'win-unpacked')
 const sourceDir = resolve(process.env.VAST_PATCHED_ELECTRON_SOURCE_DIR || 'C:\\VastElectron45\\src\\out\\VastRelease')
 const mode = process.argv[2] || 'status'
 const requestedVersion = process.env.VAST_LOCAL_ALPHA_VERSION || DEFAULT_LOCAL_ALPHA_VERSION
-const version = mode === 'prepare' || !existsSync(manifestPath)
-  ? requestedVersion
-  : JSON.parse(readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, '')).version
+const preparedManifest = mode !== 'prepare' && existsSync(manifestPath)
+  ? JSON.parse(readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, ''))
+  : undefined
+const version = preparedManifest ? preparedManifest.version : requestedVersion
+// VAST_LOCAL_CHANNEL=dev labels the build "Dev" (for other test machines); the default is this machine's Alpha.
+const channel = preparedManifest ? (preparedManifest.channel || 'alpha') : (process.env.VAST_LOCAL_CHANNEL || 'alpha')
+if (!LOCAL_BUILD_CHANNELS.includes(channel)) throw new Error(`VAST_LOCAL_CHANNEL must be one of: ${LOCAL_BUILD_CHANNELS.join(', ')}.`)
 
 function git(...args) {
   return execFileSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true }).trim()
@@ -54,18 +58,17 @@ async function prepare() {
   if (process.platform !== 'win32') throw new Error('The local alpha updater is Windows only.')
   const commit = sourceCommit()
   assertLocalAlphaVersion(version, pkg.version)
-  assertAlphaMetadata({ version, releaseChannel: 'alpha', distributionChannel: 'direct', privateBuild: true, updateEnabled: false, sourceCommit: commit }, version, commit)
+  assertAlphaMetadata({ version, releaseChannel: channel, distributionChannel: 'direct', privateBuild: true, updateEnabled: false, sourceCommit: commit }, version, commit, channel)
   if (!existsSync(join(sourceDir, 'electron.exe'))) throw new Error(`The patched Electron release runtime is missing: ${sourceDir}`)
   const env = {
     ...process.env,
     VAST_PATCHED_ELECTRON_SOURCE_DIR: sourceDir,
     VAST_RELEASE_COMMIT: commit,
     VAST_LOCAL_ALPHA_VERSION: version,
-    VAST_RELEASE_CHANNEL: 'alpha',
+    VAST_RELEASE_CHANNEL: channel,
     VAST_DISTRIBUTION_CHANNEL: 'direct',
     VAST_PRIVATE_BUILD: '1',
     VAST_UPDATE_ENABLED: '0',
-    VAST_OBFUSCATE: '0',
     VAST_RELAY_ENABLED: '1',
     VAST_RELAY_ENVIRONMENT: 'production',
     VAST_EXTENSION_COMPATIBILITY_FINGERPRINT_REQUIRED: '1',
@@ -86,15 +89,15 @@ async function prepare() {
   run(process.execPath, ['scripts/verify-private-runtime-package.cjs'], env)
 
   const metadata = packagedMetadata()
-  assertAlphaMetadata(metadata, version, commit)
-  writeFileSync(join(payloadPath, 'version.json'), `${JSON.stringify({ product: 'Vast Browser', version, channel: 'alpha', sourceCommit: commit }, null, 2)}\n`)
+  assertAlphaMetadata(metadata, version, commit, channel)
+  writeFileSync(join(payloadPath, 'version.json'), `${JSON.stringify({ product: 'Vast Browser', version, channel, sourceCommit: commit }, null, 2)}\n`)
   const payload = await createPayloadManifest(payloadPath)
-  const manifest = { schemaVersion: 1, version, sourceCommit: commit, payload }
+  const manifest = { schemaVersion: 1, version, channel, sourceCommit: commit, payload }
   mkdirSync(join(root, '.vast-build', 'local-alpha'), { recursive: true })
   writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
-  console.log(`Local alpha ${version} prepared from ${commit}.`)
+  console.log(`Local ${channel} ${version} prepared from ${commit}.`)
   console.log(`Payload: ${payloadPath}`)
-  console.log('Close Vast, then run: npm run alpha:apply')
+  console.log(channel === 'alpha' ? 'Close Vast, then run: npm run alpha:apply' : 'Then run: node scripts/local-alpha-update.cjs bundle')
 }
 
 async function verifiedManifest() {
@@ -105,12 +108,13 @@ async function verifiedManifest() {
     throw new Error('The prepared alpha payload does not match the current source version and commit.')
   }
   await verifyPayloadManifest(payloadPath, manifest.payload)
-  assertAlphaMetadata(packagedMetadata(), version, commit)
+  assertAlphaMetadata(packagedMetadata(), version, commit, channel)
   return manifest
 }
 
 async function apply(dryRun = false) {
   if (process.platform !== 'win32') throw new Error('The local alpha updater is Windows only.')
+  if (channel !== 'alpha') throw new Error(`The prepared payload is a ${channel} build for another machine; use bundle, not apply.`)
   await verifiedManifest()
   const localAppData = process.env.LOCALAPPDATA
   const appData = process.env.APPDATA
@@ -142,8 +146,47 @@ async function apply(dryRun = false) {
   run('powershell.exe', args)
 }
 
+// A self-contained updater for another Windows machine: the verified payload, the
+// standard VastUpdater (which finds that machine's install and profile itself),
+// and a double-click Update.cmd. Nothing is signed or published.
+async function bundle() {
+  if (process.platform !== 'win32') throw new Error('The local updater bundle is Windows only.')
+  const manifest = await verifiedManifest()
+  const name = `Vast-${version}-${channel}-updater`
+  const stage = join(root, 'release', name)
+  const zip = join(root, 'release', `${name}.zip`)
+  rmSync(stage, { recursive: true, force: true })
+  rmSync(zip, { force: true })
+  mkdirSync(stage, { recursive: true })
+  cpSync(payloadPath, join(stage, 'win-unpacked'), { recursive: true })
+  copyFileSync(join(root, 'resources', 'updater', 'VastUpdater.ps1'), join(stage, 'VastUpdater.ps1'))
+  const config = JSON.parse(readFileSync(join(root, 'resources', 'updater', 'updater.config.json'), 'utf8').replace(/^﻿/, ''))
+  writeFileSync(join(stage, 'updater.config.json'), `${JSON.stringify({ ...config, targetVersion: version, payloadPath: 'win-unpacked' }, null, 2)}\n`)
+  const label = channel === 'dev' ? 'Dev' : 'Alpha'
+  writeFileSync(join(stage, 'Update.cmd'), [
+    '@echo off',
+    'setlocal',
+    'cd /d "%~dp0"',
+    `echo Updating Vast to ${version} ${label} (${manifest.sourceCommit.slice(0, 7)}).`,
+    'echo Your existing profile is kept and backed up first. Close Vast before continuing.',
+    'pause',
+    // Files extracted from a downloaded zip carry Mark-of-the-Web; clear it so the updater and Vast run.
+    'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -LiteralPath \'%~dp0.\' -Recurse -File | Unblock-File"',
+    `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0VastUpdater.ps1" -PayloadPath "%~dp0win-unpacked" -TargetVersion ${version} -TargetChannel ${channel}`,
+    'echo.',
+    'pause',
+    ''
+  ].join('\r\n'))
+  const quote = (value) => `'${value.replace(/'/g, "''")}'`
+  run('powershell.exe', ['-NoProfile', '-Command',
+    `Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::CreateFromDirectory(${quote(stage)}, ${quote(zip)}, [IO.Compression.CompressionLevel]::Optimal, $true)`])
+  rmSync(stage, { recursive: true, force: true })
+  console.log(`Updater bundle: ${zip}`)
+}
+
 async function main() {
   if (mode === 'prepare') return prepare()
+  if (mode === 'bundle') return bundle()
   if (mode === 'apply') return apply(false)
   if (mode === 'check') return apply(true)
   if (mode === 'status') {
@@ -151,7 +194,7 @@ async function main() {
     console.log(JSON.stringify({ ok: true, version: manifest.version, sourceCommit: manifest.sourceCommit, payloadPath }, null, 2))
     return
   }
-  throw new Error('Use local-alpha-update.cjs prepare|check|apply|status.')
+  throw new Error('Use local-alpha-update.cjs prepare|check|apply|bundle|status.')
 }
 
 if (require.main === module) main().catch(error => { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1 })

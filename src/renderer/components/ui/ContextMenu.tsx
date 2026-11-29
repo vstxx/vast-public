@@ -100,14 +100,14 @@ export function ContextMenu(): JSX.Element | null {
         ref={setMenuElement}
         role="menu"
         aria-hidden={presence.exiting || undefined}
-        className="no-drag fixed z-2147483646 max-h-[min(78vh,34rem)] w-60 overflow-y-auto overflow-x-hidden vast-float rounded-card border border-white/10 p-1 text-sm text-white shadow-glass"
+        className="no-drag fixed z-2147483646 max-h-[min(78vh,34rem)] w-60 overflow-y-auto overflow-x-hidden vast-float vast-menu-surface border border-white/10 text-sm text-white shadow-glass"
       >
         {shown.title && (
           <div className="border-b border-white/8 px-2 py-1">
-            <div className="truncate text-[11px] font-semibold uppercase tracking-[0.12em] text-vast-soft">{shown.title}</div>
+            <div className="truncate text-xs font-semibold text-vast-soft">{shown.title}</div>
           </div>
         )}
-        <div className="py-0.5">
+        <div>
           {shown.items.map((item) =>
             item.separator ? (
               <div key={item.id} className="my-0.5 h-px bg-white/8" />

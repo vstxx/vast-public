@@ -130,7 +130,7 @@ export function SmartUnloadPanel(): JSX.Element | null {
           )}
 
           <section className="mt-4">
-            <div className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.18em] text-vast-soft">
+            <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-vast-soft">
               <Zap className="h-3.5 w-3.5" />
               Best unload candidates
             </div>

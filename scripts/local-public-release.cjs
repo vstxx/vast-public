@@ -62,7 +62,7 @@ function validateReleaseFileEnv(parsed, version, sourceCommit) {
     VAST_RELEASE_CHANNEL: 'stable', VAST_RELEASE_REPO: 'vstxx/vast-public',
     VAST_PREVIOUS_VERSION: previousVersion, VAST_RELAY_ENVIRONMENT: 'production',
     VAST_PRIVATE_BUILD: '0', VAST_RELAY_ENABLED: '1',
-    VAST_UPDATE_ENABLED: '1', VAST_OBFUSCATE: '1',
+    VAST_UPDATE_ENABLED: '1',
     VAST_RELEASE_COMMIT: sourceCommit,
     VAST_UPDATE_MANIFEST_URL: `${baseUrl}/update-manifest.json`,
     VAST_PRODUCTION_RELEASE_BASE_URL: baseUrl
@@ -202,8 +202,8 @@ const hotfixReleaseSteps = Object.freeze({
 })
 
 function assertReleaseProfile(version, requested, stored) {
-  if (requested === 'hotfix') throw new Error('The hotfix route is not approved for Vast 0.6.0.')
-  if (requested === 'standard' && version !== '0.6.0') throw new Error('The standard local route is approved only for Vast 0.6.0.')
+  if (requested === 'hotfix') throw new Error('The hotfix route is not approved for Vast 1.1.0.')
+  if (requested === 'standard' && version !== '1.1.0') throw new Error('The standard local route is approved only for Vast 1.1.0.')
   if (stored !== requested) throw new Error(`Existing release state has profile ${stored}; requested ${requested}.`)
 }
 
@@ -289,7 +289,7 @@ async function main() {
       VAST_UPDATE_MANIFEST_URL: `${baseUrl}/update-manifest.json`,
       VAST_PRODUCTION_RELEASE_BASE_URL: baseUrl,
       VAST_PREVIOUS_SIGNATURE_POLICY: 'unsigned', VAST_CURRENT_SIGNATURE_POLICY: 'unsigned',
-      VAST_UPDATE_ENABLED: '1', VAST_OBFUSCATE: '1',
+      VAST_UPDATE_ENABLED: '1',
       VAST_RELAY_ENABLED: '1', VAST_RELAY_ENVIRONMENT: 'production',
       CSC_IDENTITY_AUTO_DISCOVERY: 'false', VAST_CANDIDATE_ROOT: candidateRoot
     }

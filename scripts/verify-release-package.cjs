@@ -3,6 +3,7 @@ const { spawnSync } = require('node:child_process')
 const { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync } = require('node:fs')
 const { join, relative } = require('node:path')
 const { tmpdir } = require('node:os')
+const { checkPackagedPerformanceBudget } = require('./check-performance-budget.cjs')
 const { inspectTrustedAuthenticode, inspectUnsignedPe } = require('./windows-authenticode.cjs')
 const { inspectWindowsPeVersion, assertVastPeIdentity } = require('./windows-pe-version.cjs')
 const { validateRuntimeFingerprint } = require('./verify-extension-compat-runtime.cjs')
@@ -237,7 +238,6 @@ function assertReleaseBuildMetadata(runtimeFingerprint) {
     if (metadata.releaseChannel !== process.env.VAST_RELEASE_CHANNEL) fail('packaged release metadata releaseChannel does not match the public build channel')
     if (metadata.privateBuild !== false) fail('packaged release metadata privateBuild must be false')
     if (metadata.updateEnabled !== true) fail('packaged release metadata updateEnabled must be true')
-    if (metadata.obfuscationEnabled !== true) fail('packaged release metadata obfuscationEnabled must be true')
     if (metadata.releaseRepo !== 'vstxx/vast-public') fail('packaged release metadata releaseRepo must be vstxx/vast-public')
     if (metadata.relay?.enabled !== true) fail('packaged public metadata must enable Relay')
     if (metadata.relay?.environment !== 'production') fail('packaged public metadata Relay environment must be production')
@@ -254,7 +254,6 @@ function assertReleaseBuildMetadata(runtimeFingerprint) {
     releaseChannel: metadata.releaseChannel,
     privateBuild: metadata.privateBuild,
     updateEnabled: metadata.updateEnabled,
-    obfuscationEnabled: metadata.obfuscationEnabled,
     releaseRepo: metadata.releaseRepo,
     sourceCommit: metadata.sourceCommit,
     extensionCompatibilityRuntime: metadata.extensionCompatibilityRuntime,
@@ -266,29 +265,13 @@ function assertReleaseBuildMetadata(runtimeFingerprint) {
   }
 }
 
-function assertObfuscationReport() {
-  const reportText = readPackagedAsarFile('out/obfuscation-report.json')
-  if (!reportText) return undefined
-
-  let report
+function inspectPerformanceBudget() {
+  const archive = join(releaseRoot, `Vast-${version}`, 'win-unpacked', 'resources', 'app.asar')
   try {
-    report = JSON.parse(reportText.replace(/^\uFEFF/, ''))
+    return checkPackagedPerformanceBudget(archive)
   } catch (error) {
-    fail(`packaged obfuscation-report.json is not valid JSON: ${error instanceof Error ? error.message : String(error)}`)
+    fail(error instanceof Error ? error.message : String(error))
     return undefined
-  }
-
-  const files = Array.isArray(report.files) ? report.files : []
-  const protectedFiles = files.filter((file) => file?.profile && file.profile !== 'none')
-  if (report.strategy !== 'startup-selective-v1') fail('packaged obfuscation report has an unknown strategy')
-  if (!protectedFiles.some((file) => String(file.file ?? '').replace(/\\/g, '/').startsWith('out/main/'))) {
-    fail('packaged obfuscation report does not include protected main-process code')
-  }
-  return {
-    present: true,
-    strategy: report.strategy,
-    protectedFileCount: protectedFiles.length,
-    totalFileCount: files.length
   }
 }
 
@@ -334,7 +317,7 @@ assertWindowsExe(`Installer/Vast-${version}-Portable.exe`)
 assertWindowsExe(`Updater/VastUpdater-${version}.exe`)
 const packagedRuntimeFingerprint = assertCompatibilityRuntimeFingerprint()
 const packagedBuildMetadata = assertReleaseBuildMetadata(packagedRuntimeFingerprint)
-const obfuscation = assertObfuscationReport()
+const performanceBudget = inspectPerformanceBudget()
 const electronFuses = inspectElectronFuses(`Vast-${version}/win-unpacked/Vast.exe`)
 const packagedPeIdentity = inspectPackagedPeIdentity(`Vast-${version}/win-unpacked/Vast.exe`)
 const authenticode = {
@@ -599,7 +582,7 @@ const report = {
   requiredFiles,
   packagedBuildMetadata,
   packagedRuntimeFingerprint,
-  obfuscation,
+  performanceBudget,
   electronFuses,
   packagedPeIdentity,
   avidaeModuleExcluded,

@@ -63,3 +63,54 @@ test('manual sleep preserves disabled automatic hibernation and tab recency', ()
   assert.ok(store.getState().tabs[1].lastAccessedAt < lastAccessedAt)
   store.setState(initial, true)
 })
+
+test('repeated close requests respect a pending leave-site decision', async () => {
+  const initial = store.getInitialState()
+  store.setState(initial, true)
+  const id = initial.tabs[0].id
+  let answer!: (leave: boolean) => void
+  let requests = 0
+  compiled.exports.setTabCloseGuard(() => {
+    requests++
+    return new Promise<boolean>((resolve) => { answer = resolve })
+  })
+  try {
+    store.getState().closeTab(id)
+    store.getState().closeTab(id)
+    assert.equal(requests, 1)
+    assert.ok(store.getState().tabs.some((tab: { id: string }) => tab.id === id))
+    answer(false)
+    await Promise.resolve()
+    assert.ok(store.getState().tabs.some((tab: { id: string }) => tab.id === id))
+
+    store.getState().closeTab(id)
+    assert.equal(requests, 2)
+    answer(true)
+    await Promise.resolve()
+    assert.ok(!store.getState().tabs.some((tab: { id: string }) => tab.id === id))
+    assert.equal(store.getState().tabs.length, 1)
+  } finally {
+    answer?.(false)
+    await Promise.resolve()
+    compiled.exports.setTabCloseGuard(undefined)
+    store.setState(initial, true)
+  }
+})
+
+test('moving a tab puts it in the chosen gap and skips no-op writes', () => {
+  const initial = store.getInitialState()
+  const order = (): string => store.getState().tabs.map((tab: { id: string }) => tab.id).join(',')
+  store.setState({ ...initial, tabs: ['a', 'b', 'c', 'd'].map((id) => ({ ...initial.tabs[0], id })) }, true)
+  store.getState().moveTab('a', 'c', 'after')
+  assert.equal(order(), 'b,c,a,d')
+  store.getState().moveTab('d', 'b', 'before')
+  assert.equal(order(), 'd,b,c,a')
+  let notifications = 0
+  const unsubscribe = store.subscribe(() => { notifications++ })
+  store.getState().moveTab('b', 'c', 'before')
+  store.getState().moveTab('c', 'b', 'after')
+  store.getState().moveTab('c', 'c', 'after')
+  assert.equal(notifications, 0)
+  unsubscribe()
+  store.setState(initial, true)
+})

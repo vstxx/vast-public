@@ -11,10 +11,14 @@ import {
   INTERNAL_PDF_VIEWER_URL,
   INTERNAL_SESSION_TIMELINE_URL,
   INTERNAL_SITE_DATA_URL,
+  INTERNAL_PASSWORDS_URL,
   INTERNAL_UNSUPPORTED_EXTENSION_STORE_URL,
   SEARCH_ENGINES
 } from '../../shared/constants.ts'
-import type { SearchEngine } from '../../shared/types'
+import type { ConnectionSecurityLevel, SearchEngine } from '../../shared/types'
+import { isLocalFileTabUrl, isViewSourceWebUrl, looksLikeLocalPath } from '../../shared/local-files.ts'
+import { customEngineAsSearchEngine, type CustomSearchEngine } from '../../shared/custom-search-engines.ts'
+import { localFileDisplayPath, localFileDisplayUrl } from './local-file-roots.ts'
 
 const DOMAIN_LIKE = /^([a-z0-9-]+\.)+[a-z]{2,}(:\d+)?(\/.*)?$/i
 const LOCALHOST_LIKE = /^(localhost|127\.0\.0\.1)(:\d+)?(\/.*)?$/i
@@ -26,6 +30,7 @@ const INTERNAL_URLS = new Set([
   INTERNAL_NETWORK_URL,
   INTERNAL_PDF_VIEWER_URL,
   INTERNAL_SITE_DATA_URL,
+  INTERNAL_PASSWORDS_URL,
   INTERNAL_DIAGNOSTICS_URL,
   INTERNAL_SESSION_TIMELINE_URL,
   INTERNAL_EXTENSIONS_URL,
@@ -47,8 +52,19 @@ export function matchesInternalUrl(url: string, internalUrl: string): boolean {
   return internalUrlBase(url) === internalUrl
 }
 
+// Engines the person added in Settings; the app keeps this in sync.
+let customEngines: SearchEngine[] = []
+
+export function setCustomSearchEngines(engines: readonly CustomSearchEngine[]): void {
+  customEngines = engines.map(customEngineAsSearchEngine)
+}
+
+export function allSearchEngines(): SearchEngine[] {
+  return customEngines.length ? [...SEARCH_ENGINES, ...customEngines] : SEARCH_ENGINES
+}
+
 export function getSearchEngine(id: string): SearchEngine {
-  return SEARCH_ENGINES.find((engine) => engine.id === id) ?? SEARCH_ENGINES[0]
+  return allSearchEngines().find((engine) => engine.id === id) ?? SEARCH_ENGINES[0]
 }
 
 export function isInternalUrl(url: string): boolean {
@@ -126,11 +142,40 @@ export function getPdfViewerReturnTo(url: string): string | undefined {
 }
 
 export function getEffectiveTabUrl(url: string): string {
-  return getPdfViewerSource(url) ?? url
+  return getPdfViewerSource(url) ?? localFileDisplayUrl(url) ?? url
+}
+
+function rendererPlatform(): string {
+  return (globalThis as { vast?: { app?: { platform?: string } } }).vast?.app?.platform ?? 'linux'
+}
+
+/** A local path typed in the omnibox, as a file:// URL; never a search. */
+export function localPathInputToFileUrl(input: string, platform = rendererPlatform()): string | undefined {
+  const value = input.trim()
+  if (!looksLikeLocalPath(value, platform)) return undefined
+  if (/^file:\/\//i.test(value)) {
+    try {
+      return new URL(value).toString()
+    } catch {
+      return undefined
+    }
+  }
+  if (value.startsWith('~/')) return `file://~/${value.slice(2)}`
+  // A path is literal text: "%", "#" and "?" are part of the name.
+  const slashed = value.replace(/\\/g, '/').replace(/%/g, '%25').replace(/#/g, '%23').replace(/\?/g, '%3F')
+  try {
+    return new URL(`file://${slashed.startsWith('/') ? '' : '/'}${slashed}`).toString()
+  } catch {
+    return undefined
+  }
 }
 
 export function isSafeLoadUrl(url: string): boolean {
   if (isInternalUrl(url)) return true
+  // A granted local folder; main serves nothing outside it.
+  if (isLocalFileTabUrl(url)) return true
+  // View Source of a web page: Chromium renders it as inert text.
+  if (isViewSourceWebUrl(url)) return true
   try {
     const parsed = new URL(url)
     if (BLOCKED_INTERNAL_PROTOCOLS.includes(parsed.protocol)) return false
@@ -150,15 +195,21 @@ export function resolveAddressInput(input: string, searchEngineId: string): stri
   if (lower === INTERNAL_NOTES_URL || lower === 'notes') return INTERNAL_NOTES_URL
   if (lower === INTERNAL_NETWORK_URL || lower === 'network' || lower === 'network devices') return INTERNAL_NETWORK_URL
   if (lower === INTERNAL_SITE_DATA_URL || lower === 'site data' || lower === 'sitedata') return INTERNAL_SITE_DATA_URL
+  if (lower === INTERNAL_PASSWORDS_URL || lower === 'passwords' || lower === 'password manager') return INTERNAL_PASSWORDS_URL
   if (lower === INTERNAL_DIAGNOSTICS_URL || lower === 'diagnostics' || lower === 'debug') return INTERNAL_DIAGNOSTICS_URL
   if (lower === INTERNAL_SESSION_TIMELINE_URL || lower === 'session timeline' || lower === 'timeline' || lower === 'sessions') return INTERNAL_SESSION_TIMELINE_URL
   if (lower === INTERNAL_EXTENSIONS_URL || lower === 'extensions' || lower === 'extension manager') return INTERNAL_EXTENSIONS_URL
   if (lower === INTERNAL_ONBOARDING_URL || lower === 'onboarding') return INTERNAL_ONBOARDING_URL
 
-  const shortcutMatch = trimmed.match(/^([a-z]{1,3})\s+(.+)$/i)
+  // Explicit local input (C:\..., /home/..., file://) is a file, never a search.
+  const localUrl = localPathInputToFileUrl(trimmed)
+  if (localUrl) return localUrl
+
+  // "keyword query": a built-in shortcut or a site search from Settings.
+  const shortcutMatch = trimmed.match(/^([a-z0-9][a-z0-9._-]{0,23})\s+(.+)$/i)
   if (shortcutMatch) {
-    const engine = SEARCH_ENGINES.find((item) => item.shortcut === shortcutMatch[1].toLowerCase())
-    if (engine) return engine.searchUrl.replace('%s', encodeURIComponent(shortcutMatch[2].trim()))
+    const engine = allSearchEngines().find((item) => item.shortcut === shortcutMatch[1].toLowerCase())
+    if (engine) return engine.searchUrl.replace(/%s/g, encodeURIComponent(shortcutMatch[2].trim()))
   }
 
   try {
@@ -196,11 +247,13 @@ export function displayUrl(url: string): string {
     return sourceUrl ? displayUrl(sourceUrl) : 'PDF Viewer'
   }
   if (matchesInternalUrl(url, INTERNAL_SITE_DATA_URL)) return 'Site Data'
+  if (matchesInternalUrl(url, INTERNAL_PASSWORDS_URL)) return 'Passwords'
   if (matchesInternalUrl(url, INTERNAL_DIAGNOSTICS_URL)) return 'Diagnostics'
   if (matchesInternalUrl(url, INTERNAL_SESSION_TIMELINE_URL)) return 'Session Timeline'
   if (matchesInternalUrl(url, INTERNAL_EXTENSIONS_URL)) return 'Extensions'
   if (matchesInternalUrl(url, INTERNAL_UNSUPPORTED_EXTENSION_STORE_URL)) return 'Chrome Web Store unsupported'
   if (matchesInternalUrl(url, INTERNAL_ONBOARDING_URL)) return 'Onboarding'
+  if (isLocalFileTabUrl(url)) return localFileDisplayPath(url) ?? 'Local file'
   try {
     const parsed = new URL(url)
     return `${parsed.hostname}${parsed.pathname === '/' ? '' : parsed.pathname}`
@@ -230,6 +283,31 @@ export function webOriginFor(url: string): { origin: string; hostname: string } 
   }
 }
 
+function schemeSecurityLevel(url: string): ConnectionSecurityLevel {
+  try {
+    const { protocol } = new URL(url)
+    if (protocol === 'https:') return 'secure'
+    if (protocol === 'http:') return 'not-secure'
+    return 'neutral'
+  } catch {
+    return 'neutral'
+  }
+}
+
+/**
+ * The address-bar security state of a tab: the committed state the main
+ * process reported, never the URL text. A page Vast renders from an external
+ * source (the PDF viewer) reflects how main fetched that source: over a
+ * certificate-verified https connection or not.
+ */
+export function tabSecurityLevel(tab: { url: string; security?: ConnectionSecurityLevel; error?: unknown }): ConnectionSecurityLevel {
+  if (tab.error) return 'error'
+  const effective = getEffectiveTabUrl(tab.url)
+  if (effective !== tab.url) return schemeSecurityLevel(effective)
+  if (isInternalUrl(tab.url)) return 'neutral'
+  return tab.security ?? 'neutral'
+}
+
 export function isSecureUrl(url: string): boolean {
   if (isInternalUrl(url)) return true
   try {
@@ -250,6 +328,7 @@ export function titleFromUrl(url: string): string {
     return sourceUrl ? titleFromUrl(sourceUrl) : 'PDF Viewer'
   }
   if (matchesInternalUrl(url, INTERNAL_SITE_DATA_URL)) return 'Diagnostics'
+  if (matchesInternalUrl(url, INTERNAL_PASSWORDS_URL)) return 'Passwords'
   if (matchesInternalUrl(url, INTERNAL_DIAGNOSTICS_URL)) return 'Diagnostics'
   if (matchesInternalUrl(url, INTERNAL_SESSION_TIMELINE_URL)) return 'Session Timeline'
   if (matchesInternalUrl(url, INTERNAL_EXTENSIONS_URL)) return 'Extensions'
@@ -267,5 +346,5 @@ export function isLikelySearch(input: string): boolean {
 export function searchShortcutHint(input: string): SearchEngine | undefined {
   const shortcut = input.trim().split(/\s+/, 1)[0]?.toLowerCase()
   if (!shortcut) return undefined
-  return SEARCH_ENGINES.find((engine) => engine.shortcut === shortcut)
+  return allSearchEngines().find((engine) => engine.shortcut === shortcut)
 }

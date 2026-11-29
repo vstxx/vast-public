@@ -15,6 +15,7 @@ import type {
   DownloadItem,
   ID,
   MacroAction,
+  LocalOpenResult,
   PersistedData,
   UiNotificationPayload,
   UiPromptPayload
@@ -28,6 +29,10 @@ import { HorizontalChrome } from '../components/horizontal/HorizontalChrome'
 import { Sidebar } from '../components/tabs/Sidebar'
 import { ContextMenu } from '../components/ui/ContextMenu'
 import { ActionPromptModal, NotificationsOverlay } from '../components/ui/NotificationsOverlay'
+import { ExclusiveAccessBubble } from '../components/browser/ExclusiveAccessBubble'
+import { PasswordDialogs } from '../components/passwords/PasswordDialogs'
+import { usePasswordUi } from '../lib/password-ui'
+import { PasswordSuggestions } from '../components/passwords/PasswordSuggestions'
 import { LocalErrorBoundary } from '../components/ui/LocalErrorBoundary'
 import { PromptDialog } from '../components/ui/PromptDialog'
 import { WindowControls } from '../components/window/WindowControls'
@@ -47,12 +52,18 @@ import {
   isSafeLoadUrl,
   getPdfViewerResourceId,
   resolveAddressInput,
+  setCustomSearchEngines,
   titleFromUrl,
   webOriginFor
 } from '../lib/url'
 import { selectActiveTab, selectActiveWorkspace, useBrowserStore } from '../store/browser-store'
 import { hasPersistedStateChanged } from '../store/persisted-change'
+import { flushProfile, loadDeferredProfile, loadProfile } from '../store/profile-persistence'
 import { isInactiveTabUnloadCandidate } from '../store/tab-lifecycle'
+import { noteUnloadIntent, takeUnloadIntent } from '../lib/unload-intents'
+import { rememberLocalFileRoots } from '../lib/local-file-roots'
+import { viewSourceUrlFor } from '../../shared/local-files.ts'
+import { resolveWorkspaceIdentity } from '../../shared/workspace-identity'
 import { ExtensionRuntimeController, useExtensionContributions } from '../extensions/extension-runtime'
 import { PresenceContext, resolveMotionLevel, setMotionLevel, usePresence } from '../lib/motion'
 
@@ -65,6 +76,8 @@ const settingsModal = preloadable(() => import('../components/settings/SettingsM
 const sidePanel = preloadable(() => import('../components/side-panel/SidePanel').then((module) => ({ default: module.SidePanel })))
 const SettingsModal = settingsModal.Component
 const SidePanel = sidePanel.Component
+// Loaded the first time a save offer opens: it is not needed to start Vast.
+const PasswordSaveBubble = lazy(() => import('../components/passwords/PasswordSaveBubble').then((module) => ({ default: module.PasswordSaveBubble })))
 const SmartUnloadPanel = lazy(() => import('../components/browser/SmartUnloadPanel').then((module) => ({ default: module.SmartUnloadPanel })))
 const RelayNoticeOverlay = lazy(() => import('../components/relay/RelayNoticeOverlay').then((module) => ({ default: module.RelayNoticeOverlay })))
 
@@ -318,11 +331,7 @@ export function App(): JSX.Element {
   const toastTimersRef = useRef<Record<string, number>>({})
   const downloadStateRef = useRef(new Map<string, DownloadItem['state']>())
   const autosaveTimerRef = useRef<number | undefined>(undefined)
-  const lastSavedPayloadRef = useRef('')
-  const pendingSavedPayloadRef = useRef<string | undefined>(undefined)
-  const saveChainRef = useRef<Promise<void>>(Promise.resolve())
   const pushToastRef = useRef<(notification: Omit<UiNotificationPayload, 'id'> & { id?: string }) => void>(() => undefined)
-  const queuePersistedSaveRef = useRef<(payload: PersistedData, serialized: string, reason: string) => void>(() => undefined)
 
   pushToastRef.current = (notification): void => {
     const id = notification.id ?? crypto.randomUUID()
@@ -384,64 +393,46 @@ export function App(): JSX.Element {
     return () => window.removeEventListener('vast:toast', onToast)
   }, [])
 
-  queuePersistedSaveRef.current = (payload, serialized, reason): void => {
+  // Site search keywords from Settings, for the omnibox resolver.
+  const customSearchEngines = useBrowserStore((state) => state.settings.customSearchEngines)
+  useEffect(() => setCustomSearchEngines(customSearchEngines ?? []), [customSearchEngines])
+
+  // Folders behind local tabs, so they show their file:// URL.
+  useEffect(() => {
+    void window.vast.files.roots().then((result) => {
+      if (result.ok) rememberLocalFileRoots(result.roots)
+    }).catch(() => undefined)
+    return window.vast.files.onRootGranted(({ token, rootFileUrl }) => rememberLocalFileRoots({ [token]: rootFileUrl }))
+  }, [])
+
+  const persistProfile = useCallback((reason: string): void => {
     const failureToastId = 'storage-autosave-failed'
-    if (serialized === lastSavedPayloadRef.current) {
+    void flushProfile().then((result) => {
+      if (!result.ok) throw new Error(result.error ?? 'Storage save failed.')
       dismissToast(failureToastId)
-      return
-    }
-    if (serialized === pendingSavedPayloadRef.current) return
-    pendingSavedPayloadRef.current = serialized
-    const persist = reason === 'debounce' ? window.vast.storage.save : window.vast.storage.flush
-    saveChainRef.current = saveChainRef.current
-      .catch(() => undefined)
-      .then(async () => {
-        const result = await persist(payload)
-        if (!result.ok) throw new Error('error' in result ? result.error : 'Storage save failed.')
-        lastSavedPayloadRef.current = serialized
-        dismissToast(failureToastId)
+    }).catch((error) => {
+      console.error('[storage] Save failed during ' + reason + ':', error)
+      pushToastRef.current({
+        id: failureToastId,
+        tone: 'error',
+        title: 'Vast could not save changes',
+        message: 'Your latest browser changes are still in memory. Retry the save before closing Vast.',
+        detail: error instanceof Error ? error.message : String(error),
+        durationMs: 0,
+        actions: [{
+          label: 'Retry',
+          action: () => { dismissToast(failureToastId); persistProfile('retry') }
+        }]
       })
-      .catch((error) => {
-        console.error(reason === 'debounce' ? '[storage] Save failed:' : '[storage] Flush failed:', error)
-        pushToastRef.current({
-          id: failureToastId,
-          tone: 'error',
-          title: 'Vast could not save changes',
-          message: 'Your latest browser changes are still in memory. Retry the save before closing Vast.',
-          detail: error instanceof Error ? error.message : String(error),
-          durationMs: 0,
-          actions: [{
-            label: 'Retry',
-            action: () => {
-              dismissToast(failureToastId)
-              const latestPayload = useBrowserStore.getState().toPersistedData()
-              queuePersistedSaveRef.current(latestPayload, JSON.stringify(latestPayload), reason)
-            }
-          }]
-        })
-      })
-      .finally(() => {
-        if (pendingSavedPayloadRef.current === serialized) pendingSavedPayloadRef.current = undefined
-      })
-  }
+    })
+  }, [dismissToast])
 
-  const flushPendingSave = useCallback(
-    (reason = 'debounce'): void => {
-      if (detachedWindow) return
-      const state = useBrowserStore.getState()
-      if (!state.hydrated) return
-
-      window.clearTimeout(autosaveTimerRef.current)
-      autosaveTimerRef.current = undefined
-
-      const payload = state.toPersistedData()
-      const serialized = JSON.stringify(payload)
-      if (serialized === lastSavedPayloadRef.current || serialized === pendingSavedPayloadRef.current) return
-
-      queuePersistedSaveRef.current(payload, serialized, reason)
-    },
-    [detachedWindow]
-  )
+  const flushPendingSave = useCallback((reason = 'debounce'): void => {
+    if (detachedWindow || !useBrowserStore.getState().hydrated) return
+    window.clearTimeout(autosaveTimerRef.current)
+    autosaveTimerRef.current = undefined
+    persistProfile(reason)
+  }, [detachedWindow, persistProfile])
 
   const syncDetachedFinalTab = useCallback(
     (reason = 'beforeunload'): void => {
@@ -484,10 +475,9 @@ export function App(): JSX.Element {
             if (!result.ok) throw new Error(result.error ?? 'Detached tab synchronization failed.')
           }
         } else {
-          await saveChainRef.current.catch(() => undefined)
           const state = useBrowserStore.getState()
           if (state.hydrated) {
-            const result = await window.vast.storage.flush(state.toPersistedData())
+            const result = await flushProfile()
             if (!result.ok) throw new Error(result.error ?? 'Final storage flush failed.')
           }
         }
@@ -502,14 +492,13 @@ export function App(): JSX.Element {
     [detachedStartupTab, detachedWindow]
   )
 
-  const resolveUiPrompt = (prompt: UiPromptPayload, actionId: string): void => {
+  const resolveUiPrompt = (prompt: UiPromptPayload, actionId: string, value?: string): void => {
     startTransition(() => setUiPromptQueue((queue) => queue.filter((item) => item.id !== prompt.id)))
-    void window.vast.ui.resolvePrompt(prompt.id, actionId).catch((error) => {
+    void window.vast.ui.resolvePrompt(prompt.id, actionId, value).catch((error) => {
       console.warn('[ui] Failed to resolve prompt:', error)
     })
   }
 
-  const activeUiPrompt = uiPromptQueue[0] ?? null
 
   useEffect(
     () => () => {
@@ -564,11 +553,10 @@ export function App(): JSX.Element {
 
   useEffect(() => {
     let cancelled = false
+    let deferredFrame = 0
     // Both requests leave together; the status is only needed once data arrives.
     const cwsNavigationStatus = window.vast.app.cwsNavigationStatus().catch(() => ({ enabled: false }))
-    void window.vast.storage
-      .load()
-      .then(async (data) => {
+    void loadProfile(true).then(async (data) => {
         if (cancelled) return
         const cwsNavigation = await cwsNavigationStatus
         if (cancelled) return
@@ -581,10 +569,16 @@ export function App(): JSX.Element {
         if (startupLayout === 'purist') await loadPuristChrome()
         if (cancelled) return
         useBrowserStore.getState().hydrate(startupData)
+        deferredFrame = window.requestAnimationFrame(() => {
+          deferredFrame = window.requestAnimationFrame(() => {
+            if (!cancelled) void loadDeferredProfile().catch((error) => console.warn('[storage] Deferred profile load failed:', error))
+          })
+        })
       })
       .catch((error) => setLoadError(error instanceof Error ? error.message : String(error)))
     return () => {
       cancelled = true
+      window.cancelAnimationFrame(deferredFrame)
     }
   }, [detachedStartupTab, detachedWindow])
   // The main process holds the primary window hidden until the renderer reports a
@@ -679,7 +673,6 @@ export function App(): JSX.Element {
             tone: 'success',
             title: 'Download completed',
             message: item.filename,
-            detail: item.savePath ? 'The file is ready in your Downloads panel.' : undefined,
             durationMs: 5_800
           })
         } else if (item.state === 'interrupted') {
@@ -687,16 +680,14 @@ export function App(): JSX.Element {
             id: `download-interrupted-${item.id}`,
             tone: 'error',
             title: 'Download interrupted',
-            message: item.filename,
-            detail: 'The transfer stopped before the file finished downloading.'
+            message: item.filename
           })
         } else if (item.state === 'cancelled') {
           pushToastRef.current({
             id: `download-cancelled-${item.id}`,
             tone: 'warning',
             title: 'Download cancelled',
-            message: item.filename,
-            detail: 'The download was cancelled before it finished.'
+            message: item.filename
           })
         }
         return
@@ -709,7 +700,6 @@ export function App(): JSX.Element {
           tone: 'success',
           title: 'Download completed',
           message: item.filename,
-          detail: item.savePath ? 'The file is ready in your Downloads panel.' : undefined,
           durationMs: 5_800
         })
       } else if (item.state === 'interrupted') {
@@ -717,16 +707,14 @@ export function App(): JSX.Element {
           id: `download-interrupted-${item.id}`,
           tone: 'error',
           title: 'Download interrupted',
-          message: item.filename,
-          detail: 'The transfer stopped before the file finished downloading.'
+          message: item.filename
         })
       } else if (item.state === 'cancelled') {
         pushToastRef.current({
           id: `download-cancelled-${item.id}`,
           tone: 'warning',
           title: 'Download cancelled',
-          message: item.filename,
-          detail: 'The download was cancelled before it finished.'
+          message: item.filename
         })
       }
     })
@@ -737,6 +725,36 @@ export function App(): JSX.Element {
 
     const unsubscribePrompts = window.vast.ui.onPrompt((prompt) => {
       startTransition(() => setUiPromptQueue((queue) => [...queue, prompt]))
+    })
+    // "Leave site?" was answered for a tab: repeat what was held, or show the
+    // page's real URL again after Stay.
+    const unsubscribeUnloadDecisions = window.vast.browser.onUnloadDecision(({ webContentsId, leave, pendingUrl }) => {
+      const webview = [...document.querySelectorAll('webview')].find((element) => {
+        try {
+          return (element as Electron.WebviewTag).getWebContentsId() === webContentsId
+        } catch {
+          return false
+        }
+      }) as Electron.WebviewTag | undefined
+      const replay = takeUnloadIntent(webContentsId)
+      if (!webview) return
+      if (leave) {
+        if (replay) replay()
+        else if (pendingUrl) void webview.loadURL(pendingUrl).catch(() => undefined)
+        return
+      }
+      const state = useBrowserStore.getState()
+      const tab = state.tabs.find((item) => item.id === webview.dataset.tabId)
+      try {
+        const url = webview.getURL()
+        if (tab && url && tab.url !== url) state.updateTab(tab.id, { url, displayUrl: url, status: 'idle', progress: 0 })
+      } catch {
+        // The guest is gone.
+      }
+    })
+    // Main withdrew a prompt (the tab navigated or closed, or it timed out).
+    const unsubscribePromptCancels = window.vast.ui.onPromptCancelled((promptId) => {
+      startTransition(() => setUiPromptQueue((queue) => queue.filter((item) => item.id !== promptId)))
     })
 
     const unsubscribeSitePermissions = window.vast.storage.onSitePermissionsChanged((sitePermissions) => {
@@ -850,6 +868,8 @@ export function App(): JSX.Element {
       unsubscribeDownloads()
       unsubscribeNotifications()
       unsubscribePrompts()
+      unsubscribePromptCancels()
+      unsubscribeUnloadDecisions()
       unsubscribeSitePermissions()
       unsubscribeExternalProtocols()
       unsubscribeHtmlFullscreen()
@@ -892,9 +912,41 @@ export function App(): JSX.Element {
 
     const effectiveActiveUrl = (tab: { url: string }): string => getEffectiveTabUrl(tab.url)
 
+    // Local files open through main, which grants the folder (Chrome's file://).
+    const localOpenPersistent = (): boolean => {
+      const workspace = selectActiveWorkspace(useBrowserStore.getState())
+      return !workspace || resolveWorkspaceIdentity(workspace).sessionMode !== 'ephemeral'
+    }
+    const openLocalTargets = (result: LocalOpenResult, currentTabId?: ID): void => {
+      const state = useBrowserStore.getState()
+      if (!result.ok && result.error) {
+        pushToastRef.current({ tone: 'error', title: 'File could not be opened', message: result.error })
+        return
+      }
+      const roots: Record<string, string> = {}
+      for (const target of result.targets) if (target.token && target.rootFileUrl) roots[target.token] = target.rootFileUrl
+      rememberLocalFileRoots(roots)
+      const workspace = selectActiveWorkspace(state)
+      result.targets.forEach((target, index) => {
+        if (index === 0 && currentTabId) {
+          state.navigateTab(currentTabId, target.url)
+          window.dispatchEvent(new Event('vast:persist-navigation'))
+        } else {
+          state.createTab({ url: target.url, title: displayUrl(target.url), workspaceId: workspace?.id, activate: index === 0 })
+        }
+      })
+    }
+    const openLocalInputs = (inputs: string[], currentTabId?: ID): void => {
+      void window.vast.files.open(inputs, localOpenPersistent()).then((result) => openLocalTargets(result, currentTabId))
+    }
+
     const navigateTabTo = (tabId: ID, input: string): void => {
       const state = useBrowserStore.getState()
       const resolvedUrl = resolveAddressInput(input, state.settings.defaultSearchEngine)
+      if (/^file:/i.test(resolvedUrl)) {
+        openLocalInputs([resolvedUrl], tabId)
+        return
+      }
       if (!isSafeLoadUrl(resolvedUrl)) return
       state.navigateTab(tabId, resolvedUrl)
       window.dispatchEvent(new Event('vast:persist-navigation'))
@@ -904,6 +956,10 @@ export function App(): JSX.Element {
       const state = useBrowserStore.getState()
       const workspace = selectActiveWorkspace(state)
       const resolvedUrl = resolveAddressInput(input, state.settings.defaultSearchEngine)
+      if (/^file:/i.test(resolvedUrl)) {
+        openLocalInputs([resolvedUrl])
+        return
+      }
       if (!isSafeLoadUrl(resolvedUrl)) return
       state.createTab({
         url: resolvedUrl,
@@ -1057,11 +1113,17 @@ export function App(): JSX.Element {
           return
         }
         const webview = activeWebview()
-        if (webview?.canGoBack()) webview.goBack()
+        if (webview?.canGoBack()) {
+          noteUnloadIntent(webview, () => webview.goBack())
+          webview.goBack()
+        }
       },
       goForward: () => {
         const webview = activeWebview()
-        if (webview?.canGoForward()) webview.goForward()
+        if (webview?.canGoForward()) {
+          noteUnloadIntent(webview, () => webview.goForward())
+          webview.goForward()
+        }
       },
       reload: () => {
         const active = getActiveTabSnapshot()
@@ -1083,9 +1145,99 @@ export function App(): JSX.Element {
           useBrowserStore.getState().updateTab(active.id, { status: 'idle', progress: 0, error: undefined })
           return
         }
-        activeWebview()?.reload()
+        const webview = activeWebview()
+        noteUnloadIntent(webview, () => webview?.reload())
+        webview?.reload()
       },
       stop: () => activeWebview()?.stop(),
+      // Ctrl/Cmd+Shift+R and Shift+F5: reload without the HTTP cache.
+      hardReload: () => {
+        const active = getActiveTabSnapshot()
+        if (!active) return
+        if (isPdfViewerUrl(active.url) || isInternalUrl(active.url)) {
+          runtime.reload()
+          return
+        }
+        const webview = activeWebview()
+        noteUnloadIntent(webview, () => webview?.reloadIgnoringCache())
+        webview?.reloadIgnoringCache()
+      },
+      openFileDialog: (mode) => {
+        const active = getActiveTabSnapshot()
+        // Chrome opens a picked file in the current tab when that tab is empty.
+        const reuse = active && active.url === INTERNAL_NEW_TAB_URL ? active.id : undefined
+        void window.vast.files.openDialog(mode, localOpenPersistent()).then((result) => {
+          if (!result.canceled) openLocalTargets(result, reuse)
+        })
+      },
+      openDroppedFiles: (files, currentTab) => {
+        const active = getActiveTabSnapshot()
+        void window.vast.files.openDropped(files, localOpenPersistent()).then((result) => openLocalTargets(result, currentTab ? active?.id : undefined))
+      },
+      // Ctrl/Cmd+U: the page's source in a new tab, as inert text.
+      viewSource: () => {
+        const active = getActiveTabSnapshot()
+        const sourceUrl = active ? viewSourceUrlFor(active.url) : undefined
+        if (!active || !sourceUrl) return
+        const state = useBrowserStore.getState()
+        state.createTab({ url: sourceUrl, title: `view-source:${displayUrl(active.url)}`, workspaceId: active.workspaceId, activate: true })
+      },
+      savePage: () => {
+        const active = getActiveTabSnapshot()
+        if (!active) return
+        if (isPdfViewerUrl(active.url)) {
+          dispatchPdfCommand('save', active.id)
+          return
+        }
+        const webview = activeWebview()
+        let webContentsId: number | undefined
+        try {
+          webContentsId = webview?.getWebContentsId()
+        } catch {
+          webContentsId = undefined
+        }
+        if (webContentsId) void window.vast.browser.savePage(webContentsId)
+      },
+      // F3 / Shift+F3: the next or previous match of the last search.
+      findNext: (forward) => {
+        const state = useBrowserStore.getState()
+        if (dispatchPdfCommand(forward ? 'find-next' : 'find-previous')) return
+        const query = state.activeFindQuery
+        if (!query.trim()) {
+          runtime.openFindUi()
+          return
+        }
+        if (!state.findOpen) state.setFindOpen(true)
+        activeWebview()?.findInPage(query, electronFindOptions({ forward, findNext: true }))
+      },
+      // Right-click or long-press on Back/Forward lists the tab's entries.
+      showHistoryMenu: (direction, x, y) => {
+        const webview = activeWebview()
+        let webContentsId: number | undefined
+        try {
+          webContentsId = webview?.getWebContentsId()
+        } catch {
+          webContentsId = undefined
+        }
+        if (!webContentsId) return
+        const guestId = webContentsId
+        void window.vast.browser.navigationEntries(guestId, direction).then((result) => {
+          if (!result.ok || result.entries.length === 0) return
+          useBrowserStore.getState().openContextMenu({
+            x,
+            y,
+            items: result.entries.map((entry) => ({
+              id: `history-${entry.index}`,
+              label: entry.title.trim() || displayUrl(entry.url),
+              detail: entry.title.trim() ? displayUrl(entry.url) : undefined,
+              action: () => {
+                if (webview) noteUnloadIntent(webview, () => void window.vast.browser.goToEntry(guestId, entry.index))
+                void window.vast.browser.goToEntry(guestId, entry.index)
+              }
+            }))
+          })
+        })
+      },
       closeActiveTab: () => {
         const active = getActiveTabSnapshot()
         if (active) useBrowserStore.getState().closeTab(active.id)
@@ -1327,6 +1479,13 @@ export function App(): JSX.Element {
     }
   }, [])
 
+  // A site's prompt waits until its tab is the visible one, as Chrome's
+  // permission bubbles do; browser prompts (no source tab) show at once.
+  // activeTabId re-renders this when the person switches tabs.
+  void activeTabId
+  const visibleGuestId = runtime.getActiveWebContentsId()
+  const activeUiPrompt = uiPromptQueue.find((item) => item.sourceWebContentsId === undefined || item.sourceWebContentsId === visibleGuestId) ?? null
+
   useEffect(() => {
     let lastAppliedKey = ''
     let releaseTimer: number | undefined
@@ -1443,6 +1602,13 @@ export function App(): JSX.Element {
       else if (shortcut === 'newTab') runtime.openUrlInNewTab(INTERNAL_NEW_TAB_URL)
       else if (shortcut === 'closeTab') runtime.closeActiveTab()
       else if (shortcut === 'reload') runtime.reload()
+      else if (shortcut === 'hardReload' || shortcut === 'hardReloadAlt') runtime.hardReload()
+      else if (shortcut === 'focusAddressAlt') runtime.focusAddress()
+      else if (shortcut === 'openFile') runtime.openFileDialog('file')
+      else if (shortcut === 'savePage') runtime.savePage()
+      else if (shortcut === 'viewSource') runtime.viewSource()
+      else if (shortcut === 'findNext') runtime.findNext(true)
+      else if (shortcut === 'findPrevious') runtime.findNext(false)
       else if (shortcut === 'toggleSidebar') {
         if (store.settings.layoutMode === 'vertical') {
           const visibleSidebarCollapsed = document.querySelector('[data-tab-sidebar]')?.classList.contains('w-16') ?? store.sidebarCollapsed
@@ -1644,9 +1810,22 @@ export function App(): JSX.Element {
         {!htmlFullscreenSession && <PromptDialog />}
         {!htmlFullscreenSession && <ContextMenu />}
         {!htmlFullscreenSession && <NotificationsOverlay toasts={toasts} onDismiss={dismissToast} />}
-        {!htmlFullscreenSession && <ActionPromptModal prompt={activeUiPrompt} onResolve={(actionId) => activeUiPrompt && resolveUiPrompt(activeUiPrompt, actionId)} />}
+        {/* Decisions a site asks for (permissions, screen sharing) stay
+            visible over a full-screen tab; hiding them would let the request
+            time out unanswered. */}
+        <ActionPromptModal prompt={activeUiPrompt} onResolve={(actionId, value) => activeUiPrompt && resolveUiPrompt(activeUiPrompt, actionId, value)} />
+        <ExclusiveAccessBubble />
+        {!htmlFullscreenSession && <PasswordSuggestions />}
+        {!htmlFullscreenSession && <PasswordSaveBubbleHost />}
+        <PasswordDialogs />
         {!htmlFullscreenSession && <Suspense fallback={null}><RelayNoticeOverlay /></Suspense>}
       </div>
     </BrowserRuntimeContext.Provider>
   )
+}
+
+function PasswordSaveBubbleHost(): JSX.Element | null {
+  const { openOfferId } = usePasswordUi()
+  if (!openOfferId) return null
+  return <Suspense fallback={null}><PasswordSaveBubble /></Suspense>
 }

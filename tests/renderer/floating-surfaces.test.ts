@@ -8,19 +8,22 @@ const read = (path: string): string => readFileSync(new URL(`../../src/renderer/
 // the shell (sidebar, toolbars) stays solid.
 test('floating surfaces use the shared Transparency/Frost class instead of fixed backgrounds', () => {
   const surfaces: Array<[string, number]> = [
-    ['components/browser/AddressBar.tsx', 3],
+    // Site information and browser tools float. Results extend the toolbar.
+    ['components/browser/AddressBar.tsx', 2],
     ['components/horizontal/HorizontalChrome.tsx', 4],
     ['components/ui/ContextMenu.tsx', 1],
     ['components/browser/ExtensionsToolbarMenu.tsx', 1],
     ['components/browser/FindBar.tsx', 1],
-    ['components/ui/NotificationsOverlay.tsx', 1]
+    ['components/ui/NotificationsOverlay.tsx', 2]
   ]
   for (const [file, count] of surfaces) {
     const source = read(file)
     assert.equal(source.match(/\bvast-float\b/g)?.length, count, file)
     assert.doesNotMatch(source, /bg-\[#0(?:9|b|c|d)0?[0-9a-f]{3,4}\]\/9[5-8]/, `${file} keeps a fixed near-opaque background`)
   }
-  assert.match(read('components/ui/NotificationsOverlay.tsx'), /className=\{`vast-toast pointer-events-auto/)
+  // Toasts share the floating surface; their tone is only the icon's color.
+  assert.match(read('components/ui/NotificationsOverlay.tsx'), /className=\{`vast-toast vast-toast--\$\{toast\.tone\} vast-float pointer-events-auto/)
+  assert.doesNotMatch(read('styles/index.css'), /\.vast-toast--(?:info|success|warning|error) \{/)
 })
 
 test('dialogs follow Background blur and Transparency without a second blur', () => {

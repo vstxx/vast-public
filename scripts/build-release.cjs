@@ -35,7 +35,6 @@ if (releaseLike) {
   env.VAST_RELEASE_CHANNEL = process.env.VAST_RELEASE_CHANNEL || 'stable'
   env.VAST_PRIVATE_BUILD = process.env.VAST_PRIVATE_BUILD || '0'
   env.VAST_UPDATE_ENABLED = process.env.VAST_UPDATE_ENABLED || '1'
-  env.VAST_OBFUSCATE = process.env.VAST_OBFUSCATE || '1'
 }
 
 function run(command, args) {
@@ -64,7 +63,7 @@ function buildDist() {
   env.VAST_PATCHED_ELECTRON_DIST = defaultOutputPath(compatibilityManifest)
   run(npmCommand, ['run', 'extension:compat:runtime:release-check'])
   env.VAST_EXTENSION_COMPATIBILITY_FINGERPRINT_REQUIRED = '1'
-  run(npmCommand, ['run', 'build:obfuscated'])
+  run(npmCommand, ['run', 'build:release'])
   run('node', ['scripts/write-release-build-metadata.cjs'])
   if (process.platform === 'win32') {
     // Build these in separate electron-builder processes. Running both targets in

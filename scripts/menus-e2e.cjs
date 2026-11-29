@@ -84,6 +84,33 @@ async function main() {
   report.exceptions = []
   cdp.socket.addEventListener('message', event => { const message = JSON.parse(event.data); if (message.method === 'Runtime.exceptionThrown') report.exceptions.push(message.params.exceptionDetails) })
   await until(`window.vast?.relay && document.querySelector('.horizontal-chrome')`)
+  if (process.platform === 'win32') {
+    try {
+      for (const width of [900, 1200]) {
+        await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 720, deviceScaleFactor: 1, mobile: false })
+        await until(`innerWidth === ${width}`)
+        const centers = await cdp.evaluate(`(() => {
+          const center = selector => {
+            const { left, width } = document.querySelector(selector).getBoundingClientRect();
+            return left + width / 2;
+          };
+          return {
+            window: ['Minimize', 'Maximize', 'Close'].map(title => center('.vast-window-controls button[title="' + title + '"]')),
+            toolbar: ['Extensions', 'Show side panel', 'More browser tools'].map(title => center('.address-bar-controls button[title="' + title + '"]')),
+          };
+        })()`)
+        assert.deepEqual(centers.window, centers.toolbar, `Right-hand controls must align at ${width}px`)
+        const rows = await cdp.evaluate(`(() => {
+          const middle = selector => { const { top, height } = document.querySelector(selector).getBoundingClientRect(); return top + height / 2; };
+          return { newTab: middle('button[title="New tab"]'), window: ['Minimize', 'Maximize', 'Close'].map(title => middle('.vast-window-controls button[title="' + title + '"]')) };
+        })()`)
+        for (const middle of rows.window) assert.equal(middle, rows.newTab, `Window controls must share the tab row's vertical center at ${width}px`)
+      }
+    } finally {
+      await cdp.send('Emulation.clearDeviceMetricsOverride')
+    }
+    check('window controls align with the toolbar below and the tab row beside them')
+  }
   if (await cdp.evaluate('window.vast.relay.state().then(state => Boolean(state.current))')) {
     await until(`document.querySelector('button[aria-label="Dismiss Vast message"]')`)
     await cdp.evaluate(`document.querySelector('button[aria-label="Dismiss Vast message"]').click()`)

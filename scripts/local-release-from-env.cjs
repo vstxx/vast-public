@@ -90,7 +90,6 @@ if (internalUnsigned) {
   env.VAST_RELEASE_CHANNEL = 'beta'
   env.VAST_PRIVATE_BUILD = '1'
   env.VAST_UPDATE_ENABLED = '1'
-  env.VAST_OBFUSCATE = '1'
   env.VAST_ALLOW_UNSIGNED_PRIVATE_BUILD = '1'
   // An example or developer env file may contain placeholder signing values.
   // Never let those values make the explicitly private QA package attempt to
@@ -108,7 +107,6 @@ if (publicUnsignedRelease) {
   env.VAST_RELEASE_CHANNEL = env.VAST_RELEASE_CHANNEL || 'stable'
   env.VAST_PRIVATE_BUILD = '0'
   env.VAST_UPDATE_ENABLED = '1'
-  env.VAST_OBFUSCATE = '1'
   env.VAST_PUBLIC_UNSIGNED_RELEASE = '1'
   env.VAST_UNSIGNED_RELEASE_ACK = 'I_ACCEPT_UNSIGNED_PUBLIC_RELEASE_RISK'
   delete env.WIN_CSC_LINK
@@ -126,7 +124,6 @@ function requireExact(name, expected) {
 
 requireExact('VAST_RELEASE_REPO', 'vstxx/vast-public')
 requireExact('VAST_UPDATE_ENABLED', '1')
-requireExact('VAST_OBFUSCATE', '1')
 
 if (internalUnsigned) {
   requireExact('VAST_RELEASE_CHANNEL', 'beta')

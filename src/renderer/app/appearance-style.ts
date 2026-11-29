@@ -44,8 +44,8 @@ export function appearanceStyle(settings: Pick<BrowserSettings, 'appearance' | '
     // The default tint is purple; it renders as a neutral dark gray so the dark
     // theme stays black and gray. A tint the user picks still applies.
     '--vast-surface-tint': surfaceTintIsDefault ? NEUTRAL_SURFACE_TINT : appearance.surfaceTintColor,
-    // Dim surfaces stay neutral gray until a surface tint other than the default is chosen.
-    '--vast-dim-surface-tint-mix': surfaceTintIsDefault ? '0%' : '22%',
+    // Keep theme surface colors neutral until the user picks a custom tint.
+    '--vast-surface-tint-mix': surfaceTintIsDefault ? '0%' : '22%',
     '--vast-radius-base': `${radius}px`,
     '--vast-frost': `${frost}px`,
     '--vast-saturation': `${(saturation / 100).toFixed(2)}`,

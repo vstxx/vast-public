@@ -13,7 +13,7 @@ test('automatic tab hibernation keeps actively playing media tabs mounted', () =
   assert.match(browserRuntimeSource, /media-started-playing/)
   assert.match(browserRuntimeSource, /media-paused/)
   assert.match(browserRuntimeSource, /isCurrentlyAudible/)
-  assert.match(browserRuntimeSource, /const retained = new Set<ID>\(\[\.\.\.visibleIds, \.\.\.callRetainedIds, \.\.\.pinnedRetainedIds\]\)/)
+  assert.match(browserRuntimeSource, /planRetainedTabIds\(\{[\s\S]*?protectedIds: callProtectedTabIds/)
   assert.match(browserRuntimeSource, /visibleIdSet\.has\(tab\.id\) \|\| callProtectedTabIds\.has\(tab\.id\)[\s\S]*\? 'active'/)
   assert.match(browserRuntimeSource, /setBackgroundThrottling|setKeepAwake/)
 })

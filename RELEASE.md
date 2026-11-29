@@ -73,6 +73,8 @@ Installed direct and Store builds use separate default profile roots; portable b
 
 ## Runtime and third-party source
 
+The desktop release build uses standard JavaScript minification. Direct, Store, and Linux packages check the existing JavaScript size budgets, including the packaged `app.asar`.
+
 The packaged Video & Audio runtime is prepared and verified before public distribution. Critical runtime components are hashed and checked by release tooling.
 
 The shipped FFmpeg build is GPL-covered and must be accompanied by the exact corresponding-source/provenance material required by the maintained compliance gate. Do not remove those source assets merely to make a release page smaller.

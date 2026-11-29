@@ -60,7 +60,7 @@ export function PromptDialog(): JSX.Element | null {
         </div>
 
         {!dialog.hideInput && <label className="mt-5 block">
-          <span className="text-xs font-semibold uppercase tracking-[0.12em] text-vast-soft">{dialog.label}</span>
+          <span className="text-xs font-semibold text-vast-soft">{dialog.label}</span>
           <input
             ref={inputRef}
             value={value}

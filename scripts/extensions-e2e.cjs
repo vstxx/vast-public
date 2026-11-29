@@ -128,19 +128,19 @@ class CdpSession {
     return session
   }
 
-  send(method, params = {}) {
+  send(method, params = {}, timeoutMs = 30_000) {
     return new Promise((resolve, reject) => {
       const id = this.nextId++
       const timeout = setTimeout(() => {
         this.pending.delete(id)
-        reject(new Error(`CDP ${method} timed out.`))
-      }, 30_000)
+        reject(new Error(`CDP ${method} timed out after ${Math.round(timeoutMs / 1000)} s.`))
+      }, timeoutMs)
       this.pending.set(id, { resolve, reject, timeout })
       this.socket.send(JSON.stringify({ id, method, params }))
     })
   }
 
-  async evaluate(expression) {
+  async evaluate(expression, timeoutMs) {
     let response
     try {
       response = await this.send('Runtime.evaluate', {
@@ -148,7 +148,7 @@ class CdpSession {
         returnByValue: true,
         awaitPromise: true,
         userGesture: true
-      })
+      }, timeoutMs)
     } catch (error) {
       throw new Error(`CDP evaluation failed for ${expression.slice(0, 180)}: ${error instanceof Error ? error.message : String(error)}`)
     }
@@ -171,15 +171,24 @@ class CdpSession {
   }
 }
 
+// A cold first launch on a CI runner (profile database creation, Defender
+// scanning the fresh build) can take well over 20 seconds before the window
+// loads, so allow a minute and report what Electron did expose on failure.
 async function connectToRenderer(remotePort) {
   let target
-  for (let attempt = 0; attempt < 80; attempt += 1) {
-    const targets = await fetchJson(`http://127.0.0.1:${remotePort}/json/list`)
+  let targets = []
+  for (let attempt = 0; attempt < 240; attempt += 1) {
+    targets = await fetchJson(`http://127.0.0.1:${remotePort}/json/list`)
     target = targets.find((item) => item.type === 'page' && item.url.includes('index.html'))
     if (target) break
+    if (appProcess && appProcess.exitCode !== null) break
     await wait(250)
   }
-  assert(target, 'No Vast renderer target was exposed by Electron.')
+  if (!target) {
+    const exposed = targets.map((item) => `${item.type} ${item.url}`).join(', ') || 'none'
+    const exit = appProcess && appProcess.exitCode !== null ? ` Vast exited with code ${appProcess.exitCode}.` : ''
+    throw new Error(`No Vast renderer target was exposed by Electron.${exit} Targets: ${exposed}`)
+  }
   return CdpSession.connect(target.webSocketDebuggerUrl)
 }
 
@@ -282,6 +291,8 @@ async function waitForStorage(session, predicate, label, timeout = assertionTime
   throw new Error(`Timed out waiting for stored browser state: ${label}`)
 }
 
+let lastLaunchOutput
+
 function launch(remotePort, hubOrigin) {
   const stdout = []
   const stderr = []
@@ -309,6 +320,7 @@ function launch(remotePort, hubOrigin) {
     if (process.env.VAST_E2E_VERBOSE === '1') process.stderr.write(chunk)
   })
   appProcess = child
+  lastLaunchOutput = { stdout, stderr }
   return { child, stdout, stderr }
 }
 
@@ -377,7 +389,11 @@ async function runFirstLaunch(origin) {
     await waitFor(session, `!document.querySelector('[data-testid="relay-notice"]')`, 'welcome message dismissal')
   }
 
-  const initial = await session.evaluate('window.vast.extensions.list()')
+  // The first call queues behind the startup restore of installed extensions,
+  // which a cold CI runner can take well over 30 seconds to finish.
+  const listStarted = Date.now()
+  const initial = await session.evaluate('window.vast.extensions.list()', 180_000)
+  console.log(`Extension restore answered after ${((Date.now() - listStarted) / 1000).toFixed(1)} s.`)
   const initialFixture = initial.extensions.find((extension) => extension.id === fixtureId)
   assert(initial.ok && initialFixture, 'Seeded extension was not restored by the main-process manager.')
   assert(initialFixture.runtimeState === 'loaded', 'Seeded extension did not load into the persistent workspace session.')
@@ -436,7 +452,7 @@ async function runFirstLaunch(origin) {
   await wait(300)
   await session.screenshot('extensions-page.png')
   const extensionCardRect = await session.evaluate(`(() => {
-    const card = document.querySelector('.extensions-flat-card');
+    const card = document.querySelector('.extension-row');
     if (!card) throw new Error('Extension card was not found for hover verification.');
     const rect = card.getBoundingClientRect();
     return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
@@ -454,6 +470,9 @@ async function runFirstLaunch(origin) {
   await session.screenshot('extensions-explore-synced.png')
   await session.evaluate(`[...document.querySelectorAll('[role="tab"]')].find((button) => button.textContent.trim() === 'Installed').click()`)
 
+  // The switch is disabled while the page is busy (a slow runner can still be
+  // refreshing); a click on a disabled button is silently dropped.
+  await waitFor(session, `document.querySelector('button[aria-label="Disable Vast Content Script Fixture"]')?.disabled === false`, 'ready disable switch')
   await session.evaluate(`document.querySelector('button[aria-label="Disable Vast Content Script Fixture"]').click()`)
   await waitFor(session, `document.querySelector('button[aria-label="Enable Vast Content Script Fixture"]')?.getAttribute('aria-checked') === 'false'`, 'disabled extension UI state')
   await setAddress(session, `${origin}/disabled-runtime`)
@@ -468,8 +487,15 @@ async function runFirstLaunch(origin) {
   await waitFor(session, `Boolean(${visibleExtensionsPage})`, 'visible extensions page after disable')
   await session.evaluate(`(() => { const page = ${visibleExtensionsPage}; if (!page) throw new Error('Visible extensions page was not found.'); if (!page.querySelector('button[aria-label="Enable Vast Content Script Fixture"]')) [...page.querySelectorAll('[role="tab"]')].find((button) => button.textContent.trim() === 'Installed')?.click(); })()`)
   await waitFor(session, `Boolean(${visibleExtensionsPage}?.querySelector('button[aria-label="Enable Vast Content Script Fixture"]'))`, 'installed tab after disable')
+  await waitFor(session, `${visibleExtensionsPage}?.querySelector('button[aria-label="Enable Vast Content Script Fixture"]')?.disabled === false`, 'ready enable switch')
   await session.evaluate(`${visibleExtensionsPage}.querySelector('button[aria-label="Enable Vast Content Script Fixture"]').click()`)
-  await waitFor(session, `${visibleExtensionsPage}?.querySelector('button[aria-label="Disable Vast Content Script Fixture"]')?.getAttribute('aria-checked') === 'true'`, 'enabled extension UI state')
+  try {
+    await waitFor(session, `${visibleExtensionsPage}?.querySelector('button[aria-label="Disable Vast Content Script Fixture"]')?.getAttribute('aria-checked') === 'true'`, 'enabled extension UI state')
+  } catch (error) {
+    const switchState = await session.evaluate(`(() => { const button = ${visibleExtensionsPage}?.querySelector('button[role="switch"][aria-label$="Vast Content Script Fixture"]'); return button ? { label: button.getAttribute('aria-label'), checked: button.getAttribute('aria-checked'), disabled: button.disabled } : null })()`).catch(() => 'unavailable')
+    const manager = await session.evaluate('window.vast.extensions.list()', 10_000).then((result) => result.extensions?.find((extension) => extension.id === fixtureId)).catch((listError) => `list failed: ${listError.message}`)
+    throw new Error(`${error.message}\nSwitch: ${JSON.stringify(switchState)}\nManager: ${JSON.stringify(manager)}`)
+  }
   await waitFor(session, `Boolean(${visibleExtensionsPage}?.querySelector('[data-testid="extensions-developer-mode"]'))`, 'developer mode control')
   await session.evaluate(`(() => { const control = ${visibleExtensionsPage}.querySelector('[data-testid="extensions-developer-mode"]'); if (control.getAttribute('aria-checked') !== 'true') control.click(); })()`)
   await waitFor(session, `${visibleExtensionsPage}?.querySelector('[data-testid="extensions-developer-mode"]')?.getAttribute('aria-checked') === 'true' && Boolean(${visibleExtensionsPage}?.querySelector('[data-extension-id="${fixtureId}"]')) && [...${visibleExtensionsPage}.querySelectorAll('button')].some((button) => button.innerText.trim() === 'Reload')`, 'developer reload control')
@@ -733,6 +759,11 @@ async function cleanup() {
 
 main().then(cleanup, async (error) => {
   console.error(error)
+  if (lastLaunchOutput) {
+    const tail = (lines) => lines.join('').slice(-4_000)
+    console.error(`Last Vast stdout:\n${tail(lastLaunchOutput.stdout)}`)
+    console.error(`Last Vast stderr:\n${tail(lastLaunchOutput.stderr)}`)
+  }
   await cleanup()
   process.exitCode = 1
 })

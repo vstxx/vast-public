@@ -254,6 +254,15 @@ export class ExtensionManager {
     })
   }
 
+  /** An installed, enabled extension that turned off the browser's password manager for a session. */
+  async passwordManagerController(targetSession: import('electron/main').Session): Promise<{ id: string; name: string } | undefined> {
+    const controller = await this.compatibilityRuntime?.passwordSavingController(targetSession)
+    if (!controller || controller.value !== false) return undefined
+    const record = this.registry.get(controller.extensionId)
+    if (!record || record.enabled === false) return undefined
+    return { id: controller.extensionId, name: record.name }
+  }
+
   async list(): Promise<VastExtensionInfo[]> {
     return this.enqueue(async () => {
       await this.ensureInitialized()

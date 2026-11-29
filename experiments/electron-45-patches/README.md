@@ -1,8 +1,24 @@
 # Electron 45 compatibility patch queue
 
-Base: Electron `v45.3.4` (`f3d1a2f654d6e7ccdbc5ccdd022b147fa05f064e`), Chromium `156.0.8078.100`. This is the `electron-45.3.4-vast-r1` patchset pinned in `patches/extension-compatibility-runtime.json`.
+Base: Electron `v45.3.4` (`f3d1a2f654d6e7ccdbc5ccdd022b147fa05f064e`), Chromium `156.0.8078.100`. The pinned patchset in `patches/extension-compatibility-runtime.json` is `electron-45.3.4-vast-r2` (r1 plus `0011` and `0012`).
 
-Apply in order: `0004`, `0006`, `0007`, `0008` to `src/electron`; `0005`, `0010` to `src` (after Electron's own patches, i.e. after `gclient runhooks`). Build with `../electron-44-patches/vast-release-profile-args.gn`.
+Apply in order: `0004`, `0006`, `0007`, `0008` to `src/electron`; `0005`, `0010` to `src` (after Electron's own patches, i.e. after `gclient runhooks`). The r2 candidate adds `0011` to `src/electron` and `0012` to `src`. Build with `../electron-44-patches/vast-release-profile-args.gn`.
+
+## vast-r2: Keyboard Lock in tabs (2026-11-19)
+
+Pinned in `patches/extension-compatibility-runtime.json` (patchset SHA-256 `f5662d8e…`). The CI cache is `ci-cache-electron-c1b1a7c05dd4c4bf`, archive SHA-256 `e85c6708…`; a restore from the uploaded asset reproduced the local distribution file for file. Evidence: `audit/evidence/vast-electron-45.3.4-vast-r2-runtime-manifest.json`.
+
+- `0011` (`src/electron`): `<webview>` guests opt in to Keyboard Lock (`AllowKeyboardLockForInnerContents`). Chromium otherwise rejects `navigator.keyboard.lock()` in a tab with `InvalidStateError` before the permission handler is asked. The patch also emits `html-fullscreen-display` with the display that `Element.requestFullscreen({ screen })` names, so Vast can move the window there. Electron ignores that display id.
+- `0012` (`src`): `RenderWidgetHostViewChildFrame` forwards `LockKeyboard`/`UnlockKeyboard`/`IsKeyboardLocked` to the root view, which owns the system key hook. Without it the base class is `NOTIMPLEMENTED` and an allowed lock captures nothing.
+
+Built incrementally on the r1 output directory (about 9 minutes: 53 steps and a relink). `electron.exe` is 250,075,136 bytes, SHA-256 `c1b1a7c05dd4c4bfbd9b1ecf2109e4169624d42170ce1290737d4c69eda6be84`. Verified on it:
+
+- `npm run test:exclusive-access:e2e`: lock prompt, bubbles, Esc behaviour, F11/Ctrl+T/Esc delivered to a keyboard-locked tab, and the window-management prompt answered with a real click over full screen.
+- `npm run test:screen-share:e2e`.
+- The native patch gate (`run-matrix.cjs` with the ten acceptance scenarios in one batch, then `verify-patch-gate.cjs`) passes on this binary.
+- A probe with OS-injected keys showed Esc, Alt and Tab reaching a locked tab while it stayed in full screen. Synthetic OS input was unreliable on this desktop, so check Alt+Tab and the Windows key once with a physical keyboard.
+
+Linux uses stock Electron, so Keyboard Lock in tabs stays unavailable there; the mouse lock and window management work without the patch.
 
 ## Rebase from 45.2.3 (2026-11-19)
 

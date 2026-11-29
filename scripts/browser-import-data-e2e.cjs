@@ -16,7 +16,9 @@ const port = 10500 + Math.floor(Math.random() * 500)
 let child
 let cdp
 
-function readData() { return JSON.parse(fs.readFileSync(dataFile, 'utf8')) }
+async function readData() {
+  return cdp ? await cdp.evaluate('window.vast.storage.load()') : JSON.parse(fs.readFileSync(dataFile, 'utf8'))
+}
 function wait(ms) { return new Promise((resolve) => setTimeout(resolve, ms)) }
 
 async function until(predicate, label, timeoutMs = 30_000) {
@@ -97,14 +99,14 @@ async function main() {
     await until(async () => cdp.evaluate('Boolean([...document.querySelectorAll("[role=radio]")].find(e => e.textContent.trim() === "Chrome" && !e.disabled))'), 'Chrome profile discovery')
     await click('[...document.querySelectorAll("[role=radio]")].find(e => e.textContent.trim() === "Chrome")')
     await click('[...document.querySelectorAll("[role=checkbox]")].find(e => e.textContent.trim() === "History")')
-    assert.equal(readData().bookmarks.length, 0)
+    assert.equal((await readData()).bookmarks.length, 0)
 
     const bookmarkFile = path.join(chromeProfile, 'Bookmarks')
     const hiddenBookmarkFile = path.join(chromeProfile, 'Bookmarks.e2e-hidden')
     fs.renameSync(bookmarkFile, hiddenBookmarkFile)
     await click('document.querySelector(".onboarding-nav button:last-child")')
     await waitFor(cdp, 'document.querySelector(".onboarding-content [role=alert]")', 10_000)
-    assert.equal(readData().bookmarks.length, 0, 'Failed Prepare wrote imported data')
+    assert.equal((await readData()).bookmarks.length, 0, 'Failed Prepare wrote imported data')
     fs.renameSync(hiddenBookmarkFile, bookmarkFile)
 
     await click('document.querySelector(".onboarding-nav button:last-child")')
@@ -115,30 +117,35 @@ async function main() {
       throw new Error(`Import preview unavailable; controlled fixture UI alert: ${JSON.stringify(alert)}`, { cause: error })
     }
     assert.equal(await cdp.evaluate('document.querySelector("[data-testid=onboarding-import-preview]").textContent.includes("2 bookmarks")'), true)
-    assert.equal(readData().bookmarks.length, 0, 'Prepare wrote imported data before approval')
+    assert.equal((await readData()).bookmarks.length, 0, 'Prepare wrote imported data before approval')
 
     await click('document.querySelector(".onboarding-nav button:first-child")')
     await waitFor(cdp, 'document.querySelector(".onboarding-page")?.dataset.onboardingStep === "2"', 10_000)
-    assert.equal(readData().bookmarks.length, 0, 'Back wrote imported data')
+    assert.equal((await readData()).bookmarks.length, 0, 'Back wrote imported data')
     await click('document.querySelector(".onboarding-nav button:last-child")')
     await waitFor(cdp, 'document.querySelector(".onboarding-page")?.dataset.onboardingStep === "3"', 10_000)
     await click('document.querySelector(".onboarding-nav button:last-child")')
     await waitFor(cdp, 'document.querySelector("[data-testid=onboarding-import-preview]")', 30_000)
-    assert.equal(readData().bookmarks.length, 0, 'Retry wrote imported data')
+    assert.equal((await readData()).bookmarks.length, 0, 'Retry wrote imported data')
     for (const expected of [4, 5, 6]) {
       await click('document.querySelector(".onboarding-nav button:last-child")')
       await waitFor(cdp, `document.querySelector(".onboarding-page")?.dataset.onboardingStep === "${expected}"`, 10_000)
     }
-    assert.equal(readData().bookmarks.length, 0, 'Next wrote imported data')
+    assert.equal((await readData()).bookmarks.length, 0, 'Next wrote imported data')
     await click('document.querySelector("[data-testid=onboarding-enter-vast]")')
-    await until(async () => readData().onboarding?.completed === true && readData().bookmarks.length === 2, 'committed import')
-    const committed = readData()
+    await until(async () => {
+      const data = await readData()
+      return data.onboarding?.completed === true && data.bookmarks.length === 2
+    }, 'committed import')
+    const committed = await readData()
     assert.equal(new Set(committed.bookmarks.map((item) => item.id)).size, 2)
     assert.equal(committed.importState.receipt.counts.bookmarks.added, 2)
     await stop()
 
+    const checkpoint = await readData()
+    assert.equal(checkpoint.bookmarks.length, 2)
     await launch(false)
-    const persisted = readData()
+    const persisted = await readData()
     assert.equal(persisted.bookmarks.length, 2)
     assert.equal(persisted.onboarding.completed, true)
     assert.equal(persisted.importState.receipt.counts.bookmarks.added, 2)

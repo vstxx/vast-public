@@ -3,10 +3,13 @@ import { memo, type DragEvent } from 'react'
 import type { Tab, TabGroup } from '../../../shared/types'
 import { openTabContextMenu } from '../../lib/context-menu'
 import { useTabMotion } from '../../lib/tab-motion'
-import { beginTabDrag, consumeTabDrop, recordTabDrop } from '../../lib/tab-drag-session'
+import { beginTabDrag, consumeTabDrop } from '../../lib/tab-drag-session'
+import { isInternalUrl } from '../../lib/url'
 import { useBrowserStore } from '../../store/browser-store'
+import { isTabAsleep } from '../../store/tab-lifecycle'
 import { Favicon, getInternalTabMeta } from '../ui/Favicon'
 import { VastSelect } from '../ui/VastSelect'
+import { CaptureIndicator } from '../ui/CaptureIndicator'
 
 const TAB_TEAR_OUT_MARGIN = 18
 
@@ -40,7 +43,6 @@ function TabRowComponent({ tab, active, compact, groups = [], layoutKey = '' }: 
   const motionRef = useTabMotion<HTMLDivElement>(tab.id, layoutKey)
   const activateTab = useBrowserStore((state) => state.activateTab)
   const closeTab = useBrowserStore((state) => state.closeTab)
-  const moveTab = useBrowserStore((state) => state.moveTab)
   const moveTabToGroup = useBrowserStore((state) => state.moveTabToGroup)
   const compactDensity = useBrowserStore((state) => state.settings.sidebarDensity === 'compact')
   const internalMeta = getInternalTabMeta(tab.url)
@@ -51,15 +53,6 @@ function TabRowComponent({ tab, active, compact, groups = [], layoutKey = '' }: 
     : active
       ? 'bg-white/8.5 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_10px_28px_rgba(0,0,0,0.16)]'
       : 'border-transparent text-vast-soft hover:border-white/8 hover:bg-white/6 hover:text-white'
-
-  const onDrop = (event: DragEvent<HTMLDivElement>): void => {
-    event.preventDefault()
-    const draggedId = event.dataTransfer.getData('text/plain')
-    if (draggedId) {
-      recordTabDrop(draggedId)
-      moveTab(draggedId, tab.id)
-    }
-  }
 
   const onDragEnd = (event: DragEvent<HTMLDivElement>): void => {
     if (consumeTabDrop(tab.id)) return
@@ -93,15 +86,14 @@ function TabRowComponent({ tab, active, compact, groups = [], layoutKey = '' }: 
     <div
       ref={motionRef}
       data-tab-motion-id={tab.id}
+      data-tab-pinned={tab.pinned}
       role="button"
       tabIndex={0}
       draggable
       onDragStart={(event) => {
-        beginTabDrag(tab.id, event.dataTransfer)
+        beginTabDrag(tab.id, event.dataTransfer, event.currentTarget)
       }}
       onDragEnd={onDragEnd}
-      onDragOver={(event) => event.preventDefault()}
-      onDrop={onDrop}
       onContextMenu={(event) => {
         event.preventDefault()
         openTabContextMenu(tab, event.clientX, event.clientY)
@@ -144,8 +136,9 @@ function TabRowComponent({ tab, active, compact, groups = [], layoutKey = '' }: 
               buttonClassName="h-7 min-h-7 rounded-checkbox px-1.5 text-[10px]"
             />
           )}
-          {tab.lifecycle === 'sleeping' && (
-            <Moon className="h-3.5 w-3.5 shrink-0 text-vast-soft" aria-label="Sleeping tab" />
+          <CaptureIndicator capture={tab.capture} />
+          {!active && isTabAsleep(tab, isInternalUrl(tab.url)) && (
+            <Moon className="h-3.5 w-3.5 shrink-0 text-vast-soft" aria-label="Asleep, reloads when opened" />
           )}
           <span
             role="button"

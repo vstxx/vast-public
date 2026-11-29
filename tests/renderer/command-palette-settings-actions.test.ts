@@ -33,6 +33,8 @@ test('Dim theme uses shallow elevation and the New Tab identity is slightly larg
   assert.match(dimTheme, /--vast-shadow-md:\s*0 6px 18px rgba\(0, 0, 0, 0\.15\)/)
   assert.match(stylesSource, /\.dim-theme \.settings-modal-shell\s*\{[^}]*0 10px 30px rgba\(0, 0, 0, 0\.2\)/s)
   assert.match(stylesSource, /\.dim-theme \.app-main-surface\s*\{[^}]*background:\s*#1d1d1d !important;/s)
-  assert.match(newTabSource, /vast-logo-lockup[^\n]*h-28[^\n]*sm:h-32/)
-  assert.match(newTabSource, /vast-logo-image[^\n]*h-36[^\n]*sm:h-40/)
+  assert.match(newTabSource, /vast-logo-lockup[^\n]*h-12[^\n]*sm:h-14/)
+  assert.match(newTabSource, /vast-logo-image[^\n]*h-12[^\n]*sm:h-14/)
+  // Logo sits above the search bar; time and date share one line below it.
+  assert.match(newTabSource, /<VastLogo \/>\s*<\/div>\s*<SearchForm[^\n]*\/>\s*<div className="mt-6">\s*<ClockWidget inline \/>/)
 })

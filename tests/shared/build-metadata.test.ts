@@ -16,7 +16,6 @@ test('build metadata defaults to private dev-safe release settings', () => {
     channel: 'dev',
     distributionChannel: 'direct',
     updateEnabled: false,
-    obfuscate: false,
     privateBuild: true,
     releaseRepo: 'vstxx/vast-public',
     performanceGpu: false,
@@ -50,12 +49,11 @@ test('embedded build metadata wins over runtime fallbacks', () => {
   assert.equal(metadata.privateBuild, false)
 })
 
-test('public stable runtime guard needs updater, obfuscation, and the release repo', () => {
+test('public stable runtime guard needs the updater and the release repo', () => {
   const metadata = buildMetadataFromMergedEnv({}, {
     VAST_RELEASE_CHANNEL: 'stable',
     VAST_PRIVATE_BUILD: '0',
     VAST_UPDATE_ENABLED: '1',
-    VAST_OBFUSCATE: '1',
     VAST_RELEASE_REPO: 'vstxx/vast-public'
   })
   assert.deepEqual(publicReleaseMetadataFailures(metadata), [])
@@ -69,7 +67,6 @@ test('public stable runtime guard reports missing hardening only', () => {
   })
   assert.deepEqual(publicReleaseMetadataFailures(metadata), [
     'VAST_UPDATE_ENABLED=1',
-    'VAST_OBFUSCATE=1',
     'release repository must be vstxx/vast-public'
   ])
 })
@@ -79,7 +76,6 @@ test('public beta uses the complete distribution gate', () => {
     VAST_RELEASE_CHANNEL: 'beta',
     VAST_PRIVATE_BUILD: '0',
     VAST_UPDATE_ENABLED: '1',
-    VAST_OBFUSCATE: '1',
     VAST_RELEASE_REPO: 'vstxx/vast-public'
   })
   assert.equal(isPublicDistributionBuild(metadata), true)
@@ -93,7 +89,6 @@ test('public Microsoft Store build disables the direct updater without weakening
     VAST_DISTRIBUTION_CHANNEL: 'microsoft-store',
     VAST_PRIVATE_BUILD: '0',
     VAST_UPDATE_ENABLED: '0',
-    VAST_OBFUSCATE: '1',
     VAST_RELEASE_REPO: 'vstxx/vast-public'
   })
   assert.deepEqual(publicReleaseMetadataFailures(metadata), [])

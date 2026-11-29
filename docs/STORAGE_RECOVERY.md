@@ -1,6 +1,6 @@
 # Storage Recovery
 
-Vast stores browser data in Electron `userData/vast-data.json` through `src/main/storage.ts`.
+The Rust profile helper stores live browser data in `userData/ProfileStorage/profile.sqlite`. Electron keeps `vast-data.json` as a portable checkpoint.
 
 ## Backup Types
 
@@ -14,7 +14,7 @@ Backups live under `userData/storage-backups`. Rolling backups are trimmed to th
 
 ## Recovery behavior
 
-Storage backups are a main-process recovery mechanism. When the active storage file is corrupt or fails schema validation, the storage module automatically restores the newest valid backup (skipping `invalid-*` files), preserves the rejected bytes as an `invalid-*` backup, and falls back to clean defaults only when no valid backup exists. Every restore re-validates the backup with the same `PersistedData` checks used for normal load/import, and backup ids/paths are strictly validated.
+When SQLite reports corruption, Vast closes the helper and quarantines the database directory and WAL together under `ProfileStorage.invalid-*`. Recovery uses the newest valid checkpoint or rolling backup. A corrupt legacy JSON file is preserved as an `invalid-*` backup before recovery. Transient I/O failures and unsupported database formats surface as storage errors. Recovery and restore validate the profile before the Rust helper commits it.
 
 There is currently no renderer UI or IPC for listing, creating, or restoring individual storage backups (tracked on the roadmap). The user-facing backup surface is the full `.vastbackup` export/import in Settings -> Data; see [DATA_MIGRATION_AND_STORAGE.md](DATA_MIGRATION_AND_STORAGE.md).
 

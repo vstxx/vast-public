@@ -39,7 +39,7 @@ export function InternalPageHero({
       <div className="flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
         <div className="max-w-3xl">
           {eyebrow && (
-            <div className="mb-4 inline-flex items-center gap-2 rounded-control border border-white/8 bg-white/4.5 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-[0.18em] text-vast-soft">
+            <div className="mb-4 inline-flex items-center gap-2 rounded-control border border-white/8 bg-white/4.5 px-3 py-1.5 text-xs font-semibold text-vast-soft">
               {Icon && <Icon className="h-3.5 w-3.5 text-vast-cyan" />}
               {eyebrow}
             </div>
@@ -86,24 +86,21 @@ export function InternalPageSection({
   )
 }
 
+/** A number and its label. `icon` is accepted for older callers and not drawn. */
 export function InternalMetricCard({
-  icon: Icon,
   label,
   value,
   hint
 }: {
-  icon: LucideIcon
+  icon?: LucideIcon
   label: string
   value: string
   hint?: string
 }): JSX.Element {
   return (
-    <div className="vast-glass-panel internal-page-enter min-h-[112px] rounded-card p-4">
-      <div className="flex items-center justify-between gap-3">
-        <span className="text-sm font-semibold text-vast-soft">{label}</span>
-        <Icon className="h-4 w-4 text-vast-cyan" />
-      </div>
-      <div className="mt-3 text-3xl font-semibold text-white">{value}</div>
+    <div className="vast-glass-panel internal-page-enter rounded-card p-4">
+      <div className="text-sm font-semibold text-vast-soft">{label}</div>
+      <div className="mt-2 text-3xl font-semibold tracking-tight text-white">{value}</div>
       {hint && <div className="mt-1 text-xs text-vast-soft">{hint}</div>}
     </div>
   )
@@ -135,18 +132,16 @@ export function InternalEmptyState({
 }: {
   icon: LucideIcon
   title: string
-  description: string
+  description?: string
   action?: ReactNode
   className?: string
 }): JSX.Element {
   return (
-    <div className={`grid min-h-[220px] place-items-center rounded-panel border border-dashed border-white/10 bg-white/3 p-8 text-center ${className}`}>
+    <div className={`grid min-h-[220px] place-items-center p-8 text-center ${className}`}>
       <div className="max-w-md">
-        <div className="mx-auto grid h-12 w-12 place-items-center rounded-card bg-white/5 text-vast-cyan">
-          <Icon className="h-5 w-5" />
-        </div>
-        <div className="mt-4 text-lg font-semibold text-white">{title}</div>
-        <p className="mt-2 text-sm leading-6 text-vast-soft">{description}</p>
+        <Icon className="mx-auto h-6 w-6 text-vast-soft" aria-hidden="true" />
+        <div className="mt-3 text-lg font-semibold tracking-tight text-white">{title}</div>
+        {description && <p className="mt-1.5 text-sm leading-6 text-vast-soft">{description}</p>}
         {action && <div className="mt-4 flex justify-center">{action}</div>}
       </div>
     </div>

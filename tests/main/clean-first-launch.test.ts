@@ -101,7 +101,7 @@ test('legacy password-manager settings remain loadable and are dropped by settin
 
   assert.equal(migrationInput.workspaces[0]?.name, 'Preserved profile')
   assert.match(storageSource, /for \(const \[key, defaultValue\] of Object\.entries\(fallback\)\)/)
-  assert.match(storageSource, /const sanitizedSettings = sanitizeBrowserSettings\(settingsInput\)/)
+  assert.match(storageSource, /const settings = sanitizeBrowserSettings\(settingsInput\)/)
   assert.equal('passwordManager' in DEFAULT_SETTINGS.labs, false)
   assert.equal('alwaysConfirmAutofill' in DEFAULT_SETTINGS.security, false)
 })

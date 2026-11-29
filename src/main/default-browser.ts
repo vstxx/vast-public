@@ -10,6 +10,7 @@ const WINDOWS_CLIENT_KEY = 'HKCU\\Software\\Clients\\StartMenuInternet\\Vast'
 const WINDOWS_CAPABILITIES_PATH = 'Software\\Clients\\StartMenuInternet\\Vast\\Capabilities'
 const VAST_PROG_ID = 'VastHTML'
 const VAST_PDF_PROG_ID = 'VastPDF'
+const WEB_DOCUMENT_EXTENSIONS = ['.htm', '.html', '.shtml', '.xht', '.xhtml', '.svg'] as const
 
 export interface DefaultBrowserStatus {
   supported: boolean
@@ -52,6 +53,10 @@ async function registerWindowsDefaultBrowserCapabilities(): Promise<void> {
   await regAdd(`${WINDOWS_CLIENT_KEY}\\Capabilities\\URLAssociations`, ['/v', 'http', '/t', 'REG_SZ', '/d', VAST_PROG_ID])
   await regAdd(`${WINDOWS_CLIENT_KEY}\\Capabilities\\URLAssociations`, ['/v', 'https', '/t', 'REG_SZ', '/d', VAST_PROG_ID])
   await regAdd(`${WINDOWS_CLIENT_KEY}\\Capabilities\\FileAssociations`, ['/v', '.pdf', '/t', 'REG_SZ', '/d', VAST_PDF_PROG_ID])
+  // Chrome's document types: Default Apps can then offer Vast for them.
+  for (const extension of WEB_DOCUMENT_EXTENSIONS) {
+    await regAdd(`${WINDOWS_CLIENT_KEY}\\Capabilities\\FileAssociations`, ['/v', extension, '/t', 'REG_SZ', '/d', VAST_PROG_ID])
+  }
   await regAdd(`HKCU\\Software\\Classes\\${VAST_PROG_ID}`, ['/ve', '/t', 'REG_SZ', '/d', 'Vast HTML Document'])
   await regAdd(`HKCU\\Software\\Classes\\${VAST_PROG_ID}\\Application`, ['/v', 'ApplicationName', '/t', 'REG_SZ', '/d', 'Vast'])
   await regAdd(`HKCU\\Software\\Classes\\${VAST_PROG_ID}\\Application`, ['/v', 'ApplicationCompany', '/t', 'REG_SZ', '/d', 'Vast'])

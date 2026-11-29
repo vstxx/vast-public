@@ -7,6 +7,7 @@ export const INTERNAL_AUTOMATION_URL = 'vast://automation'
 export const INTERNAL_NOTES_URL = 'vast://notes'
 export const INTERNAL_PDF_VIEWER_URL = 'vast://pdf'
 export const INTERNAL_SITE_DATA_URL = 'vast://site-data'
+export const INTERNAL_PASSWORDS_URL = 'vast://passwords'
 export const INTERNAL_DIAGNOSTICS_URL = 'vast://diagnostics'
 export const INTERNAL_NETWORK_URL = 'vast://network'
 export const INTERNAL_SESSION_TIMELINE_URL = 'vast://session-timeline'
@@ -65,14 +66,22 @@ export const SEARCH_ENGINE_SHORTCUTS = new Map(SEARCH_ENGINES.map((engine) => [e
 export const DEFAULT_SHORTCUTS: Record<string, string> = {
   commandPalette: 'Ctrl/Cmd+K',
   focusAddress: 'Ctrl/Cmd+L',
+  focusAddressAlt: 'F6',
   newTab: 'Ctrl/Cmd+T',
   closeTab: 'Ctrl/Cmd+W',
   nextTab: 'Ctrl/Cmd+Tab',
   previousTab: 'Ctrl/Cmd+Shift+Tab',
   reload: 'Ctrl/Cmd+R',
+  hardReload: 'Ctrl/Cmd+Shift+R',
+  hardReloadAlt: 'Shift+F5',
   reopenClosedTab: 'Ctrl/Cmd+Shift+T',
   toggleSidebar: 'Ctrl/Cmd+B',
   findInPage: 'Ctrl/Cmd+F',
+  findNext: 'F3',
+  findPrevious: 'Shift+F3',
+  openFile: 'Ctrl/Cmd+O',
+  savePage: 'Ctrl/Cmd+S',
+  viewSource: 'Ctrl/Cmd+U',
   back: 'Alt+Left',
   forward: 'Alt+Right',
   zoomIn: 'Ctrl/Cmd+Plus',
@@ -181,6 +190,7 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
       accuracy: 50
     }
   },
+  customSearchEngines: [],
   advanced: {
     ramLimitMb: 2048,
     hibernateAfterMinutes: 10,
@@ -191,19 +201,37 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
     showAdvancedBrowserActions: true,
     showInternalPagesInCommandPalette: true,
     experimentalFeatures: false,
-    developerMode: false
+    developerMode: false,
+    spellcheck: true,
+    spellcheckLanguages: []
   },
   security: {
     httpsOnlyMode: false,
     confirmExternalLinks: false,
     warnDangerousDownloads: true,
+    // Chrome's default: secure DNS with the current provider when it supports it.
+    secureDns: 'automatic',
+    secureDnsCustomTemplate: '',
     permissionCamera: 'ask',
     permissionMicrophone: 'ask',
     permissionLocation: 'ask',
     permissionNotifications: 'ask',
     permissionClipboard: 'ask',
     permissionFullscreen: 'allow',
+    // As in Chrome: the mouse and keyboard locks need a click or key press
+    // (and fullscreen, for the keyboard) and are released with Esc, so sites
+    // get them without a prompt. Seeing every display is asked for.
+    permissionPointerLock: 'allow',
+    permissionKeyboardLock: 'allow',
+    permissionWindowManagement: 'ask',
+    permissionLocalNetwork: 'ask',
+    permissionFileEditing: 'ask',
+    permissionDevices: 'ask',
     sitePermissions: []
+  },
+  passwords: {
+    offerToSave: true,
+    autofill: true
   },
   network: {
     enabled: false,

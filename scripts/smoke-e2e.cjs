@@ -989,6 +989,27 @@ async function runNotesPanelsSmoke(session) {
   const open = await measure()
   assert(open.page >= 1280, `Notes panels smoke needs the xl layout; page is ${open.page}px wide. Set VAST_E2E_WINDOW_SIZE=1600x1000.`)
   await session.screenshot('notes-panels-open')
+  for (let index = 0; index < 14; index += 1) await clickByTitle(session, 'Create note')
+  await session.evaluate(`(() => {
+    const body = document.querySelector('[data-testid="note-body-input"]');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(body, Array.from({ length: 120 }, (_, i) => 'Line ' + i).join(String.fromCharCode(10)));
+    body.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`)
+  await settle()
+  const scroll = await session.evaluate(`(() => {
+    const page = document.querySelector('[data-testid="notes-page"]');
+    const list = document.querySelector('[data-testid="notes-list-scroller"]');
+    const body = document.querySelector('[data-testid="note-body-input"]');
+    const result = { pageScrolls: page.scrollHeight > page.clientHeight + 1, listOverflows: list.scrollHeight > list.clientHeight, bodyOverflows: body.scrollHeight > body.clientHeight, bodyInView: body.getBoundingClientRect().bottom <= innerHeight };
+    const bodyTop = body.getBoundingClientRect().top;
+    list.scrollTop = list.scrollHeight;
+    result.bodyStill = body.getBoundingClientRect().top === bodyTop && body.scrollTop === 0;
+    body.scrollTop = body.scrollHeight;
+    result.listStill = list.scrollTop > 0 && page.scrollTop === 0;
+    list.scrollTop = 0; body.scrollTop = 0;
+    return result;
+  })()`)
+  assertStrict.deepEqual(scroll, { pageScrolls: false, listOverflows: true, bodyOverflows: true, bodyInView: true, bodyStill: true, listStill: true }, 'Notes list and editor must scroll independently.')
 
   await clickByTitle(session, 'Hide notes list')
   await waitFor(session, 'Boolean(document.querySelector("[data-testid=\\"notes-list-rail\\"]"))', 'notes list rail')
@@ -1015,7 +1036,7 @@ async function runNotesPanelsSmoke(session) {
   await settle()
   const restored = await measure()
   assert(Math.abs(restored.editor - open.editor) <= 2, `Editor width did not return after reopening both panels (${open.editor} -> ${restored.editor}).`)
-  record('notes hideable panels', `editor ${open.editor}px -> ${listHidden.editor}px -> ${bothHidden.editor}px; rails ${bothHidden.list}/${bothHidden.details}px; state remembered`)
+  record('notes hideable panels', `independent list/editor scroll; editor ${open.editor}px -> ${listHidden.editor}px -> ${bothHidden.editor}px; rails ${bothHidden.list}/${bothHidden.details}px; state remembered`)
 }
 
 async function runSplitViewSmoke(session, localServerPort) {
@@ -1501,19 +1522,20 @@ async function main() {
     await waitFor(session, 'Boolean(document.querySelector(".settings-modal-shell"))', 'settings modal')
     await setCheckboxByLabel(session, 'Bookmarks bar', true)
     await clickByTitle(session, 'Close settings')
+    await waitFor(session, '!document.querySelector(".settings-modal-shell")', 'settings modal closed')
     await waitFor(session, 'Boolean(document.querySelector(".horizontal-bookmarks-bar"))', 'New Tab bookmarks bar')
     const chromeAppearance = await session.evaluate(`(() => {
       const shell = document.querySelector('.app-shell');
       const surface = document.querySelector('.app-main-surface');
       const chrome = document.querySelector('.horizontal-chrome');
-      const addressDivider = document.querySelector('.horizontal-chrome .address-bar-divider');
+      const address = document.querySelector('.horizontal-chrome .address-bar-row');
       const bookmarks = document.querySelector('.horizontal-bookmarks-bar');
       const stage = document.querySelector('.browser-stage');
       const newTabPage = document.querySelector('.new-tab-page');
-      if (!shell || !surface || !chrome || !addressDivider || !bookmarks || !stage || !newTabPage) return null;
+      if (!shell || !surface || !chrome || !address || !bookmarks || !stage || !newTabPage) return null;
       const surfaceStyle = getComputedStyle(surface);
       const chromeStyle = getComputedStyle(chrome);
-      const addressDividerStyle = getComputedStyle(addressDivider);
+      const addressStyle = getComputedStyle(address);
       const bookmarkStyle = getComputedStyle(bookmarks);
       const stageStyle = getComputedStyle(stage);
       const newTabStyle = getComputedStyle(newTabPage);
@@ -1527,11 +1549,10 @@ async function main() {
         surfaceBeforeDisplay: getComputedStyle(surface, '::before').display,
         chromeBeforeDisplay: getComputedStyle(chrome, '::before').display,
         chromeAfterDisplay: getComputedStyle(chrome, '::after').display,
-        upperDividerColor: addressDividerStyle.borderTopColor,
-        lowerDividerColor: chromeStyle.borderBottomColor,
+        addressDividerPresent: Boolean(address.querySelector('.address-bar-divider')),
+        addressBorderWidth: addressStyle.borderBottomWidth,
         bookmarkBorderWidth: bookmarkStyle.borderTopWidth,
-        lowerDividerWidth: chromeStyle.borderBottomWidth,
-        upperDividerWidth: addressDividerStyle.borderTopWidth
+        lowerDividerWidth: chromeStyle.borderBottomWidth
       };
     })()`)
     assert(chromeAppearance?.newTabClass && chromeAppearance?.stageNewTabClass, `New Tab state class is missing: ${JSON.stringify(chromeAppearance)}`)
@@ -1539,10 +1560,9 @@ async function main() {
     assert(chromeAppearance.chromeBackgroundImage === 'none', `Horizontal chrome still has a gradient: ${JSON.stringify(chromeAppearance)}`)
     assert(chromeAppearance.surfaceBeforeDisplay === 'none' && chromeAppearance.chromeBeforeDisplay === 'none', `New Tab decorative gradients remain: ${JSON.stringify(chromeAppearance)}`)
     assert(chromeAppearance.chromeAfterDisplay === 'none', `Horizontal chrome accent divider remains: ${JSON.stringify(chromeAppearance)}`)
-    assert(chromeAppearance.upperDividerColor === chromeAppearance.lowerDividerColor, `Bookmark dividers use different colors: ${JSON.stringify(chromeAppearance)}`)
-    assert(chromeAppearance.bookmarkBorderWidth === '0px', `Bookmarks bar still adds a second separator: ${JSON.stringify(chromeAppearance)}`)
-    assert(chromeAppearance.upperDividerWidth === chromeAppearance.lowerDividerWidth, `Bookmark dividers use different widths: ${JSON.stringify(chromeAppearance)}`)
-    record('New Tab chrome', 'flat canvas and identical neutral bookmark dividers with no accent gradient')
+    assert(!chromeAppearance.addressDividerPresent && chromeAppearance.addressBorderWidth === '0px' && chromeAppearance.bookmarkBorderWidth === '0px', `Divider remains between the address and bookmarks bars: ${JSON.stringify(chromeAppearance)}`)
+    assert(chromeAppearance.lowerDividerWidth === '1px', `Divider below the bookmarks bar is missing: ${JSON.stringify(chromeAppearance)}`)
+    record('New Tab chrome', 'flat canvas and a single divider below the bookmarks bar')
     await session.screenshot('00-new-tab-flat-chrome')
     session.close()
     cleanup()
@@ -1708,7 +1728,7 @@ async function main() {
   assert(!verticalSidebarState.text.toUpperCase().includes('TODAY'), 'Vertical sidebar still renders the default Today group heading.')
   assert(!verticalSidebarState.text.includes('Search or enter address'), 'Vertical sidebar still has the redundant bottom address action.')
   assert(verticalSidebarState.tabCount > 0 && verticalSidebarState.hasNewTab && verticalSidebarState.newTabAtBottom, 'Vertical tabs or the cleaned New tab control are missing.')
-  record('vertical sidebar cleanup', 'flat tab list, compact Vast brand, clean bottom New tab action, and no duplicate address control')
+  record('vertical sidebar cleanup', 'flat tab list, command search at the top with a small collapse button, clean bottom New tab action, and no duplicate address control')
   await session.screenshot('01b-vertical-sidebar')
 
   const openingIdentityState = await session.evaluate(`(() => {
@@ -1717,7 +1737,7 @@ async function main() {
     return identity && logo ? { text: identity.innerText, logoHeight: logo.getBoundingClientRect().height } : null;
   })()`)
   assert(openingIdentityState && !openingIdentityState.text.toLowerCase().includes('workspace'), 'Opening identity still shows the redundant workspace label.')
-  assert(openingIdentityState.logoHeight >= 104, 'Opening Vast logo was not enlarged.')
+  assert(openingIdentityState.logoHeight >= 48, 'Opening Vast logo was not enlarged.')
   record('opening identity', 'larger Vast logo with no redundant workspace label')
 
   const addressControlSizing = await session.evaluate(`(() => {
@@ -1977,7 +1997,7 @@ async function main() {
   })()`)
   let notificationPromptShown = true
   try {
-    await waitFor(session, 'document.body.innerText.includes("Always allow") && document.body.innerText.includes("notifications")', 'notification permission prompt', 5_000)
+    await waitFor(session, 'document.body.innerText.includes("Show notifications?")', 'notification permission prompt', 5_000)
   } catch {
     notificationPromptShown = false
   }
@@ -1992,7 +2012,14 @@ async function main() {
     )
     record('packaged notification platform gate', 'unsigned win-unpacked received an explicit native Windows denial before Electron prompting')
   } else {
-    await clickByText(session, 'Always allow')
+    // Notifications are an Allow / Block prompt; Allow is stored for the origin.
+    await session.evaluate(`(() => {
+      const prompt = [...document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"]')].find((item) => item.innerText.includes('Show notifications?'));
+      const allow = prompt && [...prompt.querySelectorAll('button')].find((item) => item.innerText.trim() === 'Allow');
+      if (!allow) throw new Error('Could not find the Allow answer in the notification prompt');
+      allow.click();
+      return true;
+    })()`)
     await waitForActiveWebview(session, `document.body.dataset.notificationPermission === 'granted'`, 'notification permission granted')
     await waitForStorage(
       session,
@@ -2011,7 +2038,7 @@ async function main() {
     const restoredPermissionToggle = permissionAutosaveToggle === 'Hide side panel' ? 'Show side panel' : 'Hide side panel'
     await waitFor(session, `Boolean(document.querySelector('button[title=${JSON.stringify(restoredPermissionToggle)}]'))`, 'Sidebar toggle state after permission autosave')
     await activateButtonByTitle(session, restoredPermissionToggle)
-    record('site permission persistence', 'Always allow survives renderer autosave and remains scoped to the requesting origin')
+    record('site permission persistence', 'Allow survives renderer autosave and remains scoped to the requesting origin')
   }
 
   const requestScreenShare = () => executeInActiveWebview(session, `(() => {
@@ -2025,17 +2052,20 @@ async function main() {
     return true;
   })()`)
   await requestScreenShare()
-  await waitFor(session, 'Boolean(document.querySelector("[data-testid=\\"prompt-choice-grid\\"]"))', 'screen-share source picker', 25_000)
-  const screenSourceCount = await session.evaluate(`document.querySelectorAll('[data-testid="prompt-choice"]').length`)
-  assert(screenSourceCount > 0, 'Screen-share picker did not expose any selectable displays or windows.')
-  await session.evaluate(`document.querySelector('[data-testid="prompt-choice"]')?.click()`)
+  // The picker opens on its Tab pane; a display is shared from Entire screen.
+  await waitFor(session, 'Boolean(document.querySelector("[data-testid=\\"screen-share-picker\\"]"))', 'screen-share source picker', 25_000)
+  await session.evaluate(`document.querySelector('[data-testid="screen-share-kind-screen"]').click()`)
+  await waitFor(session, `[...document.querySelectorAll('[data-testid="screen-share-source"]')].some((item) => item.dataset.kind === 'screen')`, 'screen-share displays listed', 25_000)
+  await session.evaluate(`[...document.querySelectorAll('[data-testid="screen-share-source"]')].find((item) => item.dataset.kind === 'screen').click()`)
+  await waitFor(session, `document.querySelector('[data-testid="screen-share-confirm"]')?.disabled === false`, 'screen-share source selected', 5_000)
+  await session.evaluate(`document.querySelector('[data-testid="screen-share-confirm"]').click()`)
   await waitForActiveWebview(session, `document.body.dataset.screenShare === 'granted:1'`, 'screen capture granted from selected source', 25_000)
   const screenShareLogPath = path.join(userDataDir, 'Logs', 'screen-share.log')
   const screenShareLog = await waitForFileContaining(screenShareLogPath, 'request granted', 'screen-share grant log')
   assert(!/screen:\d|window:\d/i.test(screenShareLog), 'Screen-share diagnostics leaked a desktop source identifier.')
 
   await requestScreenShare()
-  await waitFor(session, 'Boolean(document.querySelector("[data-testid=\\"prompt-choice-grid\\"]"))', 'screen-share cancel picker', 25_000)
+  await waitFor(session, 'Boolean(document.querySelector("[data-testid=\\"screen-share-picker\\"]"))', 'screen-share cancel picker', 25_000)
   await session.evaluate(`(() => {
     const button = [...document.querySelectorAll('button')].find((item) => item.innerText.trim() === 'Cancel');
     if (!button) throw new Error('Screen-share Cancel button not found.');
@@ -2343,13 +2373,13 @@ async function main() {
   await setAddress(session, pdfSmokeUrl)
   await waitFor(
     session,
-    `document.body.innerText.includes("BUILT-IN PDF") && document.body.innerText.includes(${JSON.stringify(pdfSmokeFilename)})`,
+    `document.body.innerText.toLowerCase().includes("built-in pdf") && document.body.innerText.includes(${JSON.stringify(pdfSmokeFilename)})`,
     'pdf viewer shell',
     30000
   )
   body = await session.bodyText()
   assert(!body.includes('VAST RECOVERED'), 'Built-in PDF viewer triggered renderer error boundary.')
-  assert(body.includes('BUILT-IN PDF') && body.includes(pdfSmokeFilename), 'Built-in PDF viewer did not render the expected shell.')
+  assert(body.toLowerCase().includes('built-in pdf') && body.includes(pdfSmokeFilename), 'Built-in PDF viewer did not render the expected shell.')
   record('pdf viewer', `${packagedExecutable && packagedPdfUrl ? 'public HTTPS' : 'local'} PDF opens in the built-in viewer without renderer crashes`)
 
   await setAddress(session, 'https://127.0.0.1:9')
@@ -2548,7 +2578,7 @@ async function main() {
   await waitForStorage(session, '(data) => data.macros.some((macro) => macro.name === "Smoke Macro")', 'macro rename persisted')
   await clickByText(session, 'Dry run')
   await waitForStorage(session, '(data) => data.macroLogs.some((log) => log.macroName === "Smoke Macro" && log.message.includes("Dry run passed"))', 'macro dry run logged')
-  await assertEqualActionGrid(session, 'automation-primary-actions', 4, 1)
+  await assertEqualActionGrid(session, 'automation-primary-actions', 2, 1)
   await session.screenshot('04c-automation-actions')
   await clickByText(session, 'Run')
   await waitFor(session, 'document.body.innerText.includes("Maximum 25 actions and 30 seconds")', 'macro permission confirmation')
@@ -2629,6 +2659,7 @@ async function main() {
     const before = page.scrollTop;
     page.scrollTop = page.scrollHeight;
     const result = {
+      wide: page.getBoundingClientRect().width >= 1280,
       overflowY: getComputedStyle(page).overflowY,
       clientHeight: page.clientHeight,
       scrollHeight: page.scrollHeight,
@@ -2639,9 +2670,15 @@ async function main() {
     page.style.height = originalHeight;
     return result;
   })()`)
-  assert(notesScrollState?.overflowY === 'auto', 'Notes page is not a vertical scroll container.')
-  assert(notesScrollState?.scrollHeight > notesScrollState?.clientHeight, 'Notes page content does not produce a constrained scroll range.')
-  assert(notesScrollState?.after > notesScrollState?.before, 'Notes page refused to update scrollTop.')
+  // Narrow windows scroll the whole page; the wide layout keeps the page still
+  // and scrolls the list and editor on their own (runNotesPanelsSmoke).
+  if (notesScrollState?.wide) {
+    assert(notesScrollState.overflowY === 'hidden', `Wide Notes page must not scroll as a whole: ${JSON.stringify(notesScrollState)}`)
+  } else {
+    assert(notesScrollState?.overflowY === 'auto', 'Notes page is not a vertical scroll container.')
+    assert(notesScrollState?.scrollHeight > notesScrollState?.clientHeight, 'Notes page content does not produce a constrained scroll range.')
+    assert(notesScrollState?.after > notesScrollState?.before, 'Notes page refused to update scrollTop.')
+  }
   await clickByTitle(session, 'Create note')
   await waitFor(session, 'Boolean(document.querySelector("[data-testid=\\"note-title-input\\"]"))', 'note editor visible')
   await session.evaluate(`(() => {

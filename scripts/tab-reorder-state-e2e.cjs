@@ -72,14 +72,9 @@ async function main() {
   assert.equal(before.length, 3)
   const originalLoads = Object.fromEntries(ids.map((id) => [id, requests.get(`/${id}`)]))
 
-  await renderer.evaluate(`(() => {
-    const source = document.querySelector('[data-tab-motion-id="reorder-one"]');
-    const target = document.querySelector('[data-tab-motion-id="reorder-three"]');
-    if (!source || !target) throw new Error('Tab controls missing');
-    const dataTransfer = new DataTransfer();
-    dataTransfer.setData('text/plain', 'reorder-one');
-    target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }));
-  })()`)
+  const firstDrag = await renderer.evaluate(dragTabScript('.horizontal-chrome [data-tab-motion-id]', 'reorder-one', 'reorder-three', 'after', 'x'))
+  console.log(`Horizontal drag: ${JSON.stringify(firstDrag)}`)
+  assert.equal(firstDrag.indicatorVisible, true, 'Horizontal drop indicator did not appear in the gap')
   await waitFor(renderer, `[...document.querySelectorAll('.horizontal-chrome [data-tab-motion-id]')].map((tab) => tab.dataset.tabMotionId).join(',') === 'reorder-two,reorder-three,reorder-one'`, 10000)
   await new Promise((resolve) => setTimeout(resolve, 1000))
   const after = await renderer.evaluate(`(async () => Promise.all(${JSON.stringify(ids)}.map(async (id) => {
@@ -100,6 +95,15 @@ async function main() {
     assert.equal(requests.get(`/${item.id}`), originalLoads[item.id], `${item.id} unexpectedly reloaded`)
   }
   console.log('PASS horizontal reorder preserves all guest processes and page state.')
+  // A hidden line left at its last gap still widens the strip's scroll area,
+  // so closing a tab later scrolled the strip and left a gap before New tab.
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  const parked = await renderer.evaluate(`(() => {
+    const strip = document.querySelector('.horizontal-tab-strip');
+    return { transform: strip.querySelector('.tab-drop-indicator').style.transform, scrollWidth: strip.scrollWidth, clientWidth: strip.clientWidth };
+  })()`)
+  assert.equal(parked.transform, '', 'Hidden drop indicator was left at its last gap')
+  assert.ok(parked.scrollWidth <= parked.clientWidth, `Tab strip gained scroll room after a drag: ${JSON.stringify(parked)}`)
 
   async function selectLayout(layout) {
     for (const type of ['keyDown', 'keyUp']) {
@@ -117,26 +121,14 @@ async function main() {
     await waitFor(renderer, `document.querySelector('.app-shell.layout-${layout.toLowerCase()}') && !document.querySelector('.settings-modal-shell')`, 10000)
   }
 
-  async function reorderAgain(layout, from, to, expectedOrder) {
+  async function reorderAgain(layout, from, to, placement, expectedOrder) {
     const selector = layout === 'Vertical' ? 'aside [data-tab-motion-id]'
       : layout === 'Purist' ? '.purist-tab-bar [data-tab-motion-id]'
         : '.horizontal-chrome [data-tab-motion-id]'
-    const dragResult = await renderer.evaluate(`(() => {
-      const source = [...document.querySelectorAll(${JSON.stringify(selector)})].find((item) => item.dataset.tabMotionId === ${JSON.stringify(from)});
-      const target = [...document.querySelectorAll(${JSON.stringify(selector)})].find((item) => item.dataset.tabMotionId === ${JSON.stringify(to)});
-      if (!source || !target) throw new Error('Tab controls missing for ${layout}');
-      const rect = target.getBoundingClientRect();
-      const sourceAside = source.closest('aside')?.getBoundingClientRect();
-      const coords = { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 };
-      const dataTransfer = new DataTransfer();
-      source.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer, ...coords }));
-      const transfer = dataTransfer.getData('text/plain');
-      target.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer, ...coords }));
-      target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer, ...coords }));
-      source.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer, ...coords }));
-      return { transfer, coords, targetRect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height }, sourceAside: sourceAside && { left: sourceAside.left, top: sourceAside.top, right: sourceAside.right, bottom: sourceAside.bottom }, order: [...document.querySelectorAll(${JSON.stringify(selector)})].map((tab) => tab.dataset.tabMotionId) };
-    })()`)
+    const dragResult = await renderer.evaluate(dragTabScript(selector, from, to, placement, layout === 'Vertical' ? 'y' : 'x'))
     console.log(`${layout} drag: ${JSON.stringify(dragResult)}`)
+    assert.equal(dragResult.indicatorVisible, true, `${layout} drop indicator did not appear in the gap`)
+    assert.equal(dragResult.indicatorAfterDrop, false, `${layout} drop indicator stayed visible after the drop`)
     await waitFor(renderer, `[...document.querySelectorAll(${JSON.stringify(selector)})].map((tab) => tab.dataset.tabMotionId).join(',') === ${JSON.stringify(expectedOrder.join(','))}`, 3000).catch(async (error) => {
       const diagnostic = await renderer.evaluate(`({ order: [...document.querySelectorAll(${JSON.stringify(selector)})].map((tab) => tab.dataset.tabMotionId), shell: document.querySelector('.app-shell')?.className, text: document.body.innerText.slice(0, 500) })`)
       throw new Error(`${error.message}\n${JSON.stringify(diagnostic)}`)
@@ -158,12 +150,35 @@ async function main() {
   }
 
   await selectLayout('Vertical')
-  await reorderAgain('Vertical', 'reorder-three', 'reorder-two', ['reorder-three', 'reorder-two', 'reorder-one'])
+  await reorderAgain('Vertical', 'reorder-three', 'reorder-two', 'before', ['reorder-three', 'reorder-two', 'reorder-one'])
   await selectLayout('Purist')
   await waitFor(renderer, `document.querySelector('.topbar-island-compact')`, 10000)
   await renderer.evaluate(`document.querySelector('.topbar-island-compact').click()`)
   await waitFor(renderer, `document.querySelector('.topbar-island.is-expanded .purist-tab-bar [data-tab-motion-id]')`, 10000)
-  await reorderAgain('Purist', 'reorder-one', 'reorder-three', ['reorder-one', 'reorder-three', 'reorder-two'])
+  await reorderAgain('Purist', 'reorder-one', 'reorder-three', 'before', ['reorder-one', 'reorder-three', 'reorder-two'])
+}
+
+// A real drag into the gap before or after a tab: a quarter of the way into
+// the target from the chosen side, as a pointer would cross it.
+function dragTabScript(selector, from, to, placement, axis) {
+  return `(() => {
+    const tabs = [...document.querySelectorAll(${JSON.stringify(selector)})];
+    const source = tabs.find((item) => item.dataset.tabMotionId === ${JSON.stringify(from)});
+    const target = tabs.find((item) => item.dataset.tabMotionId === ${JSON.stringify(to)});
+    if (!source || !target) throw new Error('Tab controls missing for ${selector}');
+    const rect = target.getBoundingClientRect();
+    const fraction = ${JSON.stringify(placement)} === 'after' ? 0.75 : 0.25;
+    const coords = ${JSON.stringify(axis)} === 'y'
+      ? { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height * fraction }
+      : { clientX: rect.left + rect.width * fraction, clientY: rect.top + rect.height / 2 };
+    const dataTransfer = new DataTransfer();
+    source.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer, ...coords }));
+    target.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer, ...coords }));
+    const indicatorVisible = Boolean(target.parentElement?.closest('[data-testid="vertical-tabs-list"], .horizontal-tab-strip, .purist-tab-viewport')?.querySelector('.tab-drop-indicator[data-visible]'));
+    target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer, ...coords }));
+    source.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer, ...coords }));
+    return { coords, indicatorVisible, indicatorAfterDrop: Boolean(document.querySelector('.tab-drop-indicator[data-visible]')), order: [...document.querySelectorAll(${JSON.stringify(selector)})].map((tab) => tab.dataset.tabMotionId) };
+  })()`
 }
 
 main().catch((error) => { console.error(error); process.exitCode = 1 }).finally(async () => {

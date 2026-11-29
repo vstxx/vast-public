@@ -1,18 +1,12 @@
-import { createHash } from 'node:crypto'
-import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import type { Dirent } from 'node:fs'
+import { copyFile, lstat, mkdir, mkdtemp, open, readdir, rename, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join, relative, resolve, sep } from 'node:path'
-import { deflateRawSync, inflateRawSync } from 'node:zlib'
+import { dirname, join, resolve, sep } from 'node:path'
+import { runBackupHelper, type ArchiveOptions } from './backup-helper.ts'
+import { isNativeProfileArtifact } from '../shared/profile-files.ts'
 
 export const VAST_BACKUP_FORMAT_VERSION = 1
-const maxArchiveBytes = 512 * 1024 * 1024
 const maxEntryBytes = 256 * 1024 * 1024
-// A valid Vast 1.0.11 export can exceed 1 GiB after extraction while still
-// fitting within the archive and per-entry limits. Keep the zip-bomb guard,
-// but make it large enough to round-trip backups created by that release.
-const maxTotalUncompressedBytes = 2 * 1024 * 1024 * 1024
-const maxArchiveEntries = 10_000
-const maxCompressionRatio = 250
 const retryBackoffMs = [50, 150, 350, 750]
 const retryableFileErrorCodes = new Set(['EBUSY', 'EPERM', 'EACCES', 'ENOENT'])
 const criticalVastDataUnavailableMessage = 'Could not export Vast profile data because vast-data.json is locked or unavailable.'
@@ -72,20 +66,16 @@ export interface VastBackupFileOperationHooksForTests {
   beforeRead?: (relativePath: string, attempt: number) => void | Promise<void>
 }
 
-export interface CreateVastBackupOptions {
+export interface CreateVastBackupOptions extends ArchiveOptions {
   dataRoot: string
   destinationPath: string
   appVersion: string
   appId: string
   platform: string
-  extraEntriesForTests?: Array<{ path: string; data: string | Uint8Array }>
-  manifestTransformForTests?: (manifest: VastBackupManifest) => void
-  archiveEntryOverridesForTests?: Record<string, string | Uint8Array>
-  omitArchiveEntriesForTests?: string[]
   fileOperationHooksForTests?: VastBackupFileOperationHooksForTests
 }
 
-export interface ExtractVastBackupOptions {
+export interface ExtractVastBackupOptions extends ArchiveOptions {
   beforeActivateForTests?: () => void | Promise<void>
 }
 
@@ -99,18 +89,6 @@ export interface CreateVastBackupReport {
   skippedFileDetails: VastBackupSkippedFile[]
   vastDataIncluded: boolean
   manifest: VastBackupManifest
-}
-
-interface ZipEntryInput {
-  path: string
-  data: Uint8Array
-}
-
-interface ZipEntry extends ZipEntryInput {
-  compressed: Buffer
-  crc32: number
-  offset: number
-  compressionMethod: number
 }
 
 function normalizeArchivePath(pathname: string): string {
@@ -162,7 +140,6 @@ async function withFileRetries<T>(
 
 function addSkippedFile(skippedFiles: VastBackupSkippedFile[], relativePath: string, reason: string): void {
   const normalized = normalizeArchivePath(relativePath || '.')
-  if (skippedFiles.some((item) => item.path === normalized && item.reason === reason)) return
   skippedFiles.push({ path: normalized, reason })
 }
 
@@ -194,221 +171,6 @@ function isUpdaterProfileBackup(relativePath: string): boolean {
   return normalized.split('/').filter(Boolean)[0]?.toLowerCase() === 'backups'
 }
 
-function isKnownVolatileBackupEntry(entryPath: string): boolean {
-  const normalized = entryPath.replace(/\\/g, '/')
-  return normalized.startsWith('data/') && shouldSkipDataFile(normalized.slice('data/'.length))
-}
-
-const crcTable = new Uint32Array(256)
-for (let i = 0; i < 256; i += 1) {
-  let c = i
-  for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
-  crcTable[i] = c >>> 0
-}
-
-function crc32(data: Uint8Array): number {
-  let crc = 0xffffffff
-  for (const byte of data) crc = crcTable[(crc ^ byte) & 0xff] ^ (crc >>> 8)
-  return (crc ^ 0xffffffff) >>> 0
-}
-
-function uint16(value: number): Buffer {
-  const buffer = Buffer.alloc(2)
-  buffer.writeUInt16LE(value, 0)
-  return buffer
-}
-
-function uint32(value: number): Buffer {
-  const buffer = Buffer.alloc(4)
-  buffer.writeUInt32LE(value >>> 0, 0)
-  return buffer
-}
-
-function encodePath(pathname: string): Buffer {
-  return Buffer.from(pathname, 'utf8')
-}
-
-function zipEntries(entries: ZipEntryInput[]): Buffer {
-  let offset = 0
-  const prepared: ZipEntry[] = entries.map((entry) => {
-    const compressed = deflateRawSync(entry.data)
-    const next: ZipEntry = {
-      ...entry,
-      compressed,
-      compressionMethod: 8,
-      crc32: crc32(entry.data),
-      offset
-    }
-    const name = encodePath(entry.path)
-    offset += 30 + name.length + compressed.length
-    return next
-  })
-
-  const locals: Buffer[] = []
-  for (const entry of prepared) {
-    const name = encodePath(entry.path)
-    locals.push(
-      Buffer.concat([
-        uint32(0x04034b50),
-        uint16(20),
-        uint16(0x0800),
-        uint16(entry.compressionMethod),
-        uint16(0),
-        uint16(0),
-        uint32(entry.crc32),
-        uint32(entry.compressed.length),
-        uint32(entry.data.length),
-        uint16(name.length),
-        uint16(0),
-        name,
-        entry.compressed
-      ])
-    )
-  }
-
-  const centralOffset = offset
-  const central: Buffer[] = []
-  for (const entry of prepared) {
-    const name = encodePath(entry.path)
-    const item = Buffer.concat([
-      uint32(0x02014b50),
-      uint16(20),
-      uint16(20),
-      uint16(0x0800),
-      uint16(entry.compressionMethod),
-      uint16(0),
-      uint16(0),
-      uint32(entry.crc32),
-      uint32(entry.compressed.length),
-      uint32(entry.data.length),
-      uint16(name.length),
-      uint16(0),
-      uint16(0),
-      uint16(0),
-      uint16(0),
-      uint32(0),
-      uint32(entry.offset),
-      name
-    ])
-    central.push(item)
-    offset += item.length
-  }
-  const centralSize = offset - centralOffset
-
-  return Buffer.concat([
-    ...locals,
-    ...central,
-    Buffer.concat([
-      uint32(0x06054b50),
-      uint16(0),
-      uint16(0),
-      uint16(prepared.length),
-      uint16(prepared.length),
-      uint32(centralSize),
-      uint32(centralOffset),
-      uint16(0)
-    ])
-  ])
-}
-
-function findEndOfCentralDirectory(buffer: Buffer): number {
-  const min = Math.max(0, buffer.length - 0xffff - 22)
-  for (let offset = buffer.length - 22; offset >= min; offset -= 1) {
-    if (buffer.readUInt32LE(offset) === 0x06054b50) return offset
-  }
-  throw new Error('Invalid Vast backup archive.')
-}
-
-async function readArchiveWithinLimit(archivePath: string): Promise<Buffer> {
-  const info = await stat(archivePath)
-  if (!info.isFile() || info.size > maxArchiveBytes) throw new Error('Vast backup archive is too large.')
-  return readFile(archivePath)
-}
-
-interface ParsedZipEntry {
-  path: string
-  compressed: Buffer
-  compressedSize: number
-  uncompressedSize: number
-  compressionMethod: number
-  expectedCrc32: number
-}
-
-function parseZipEntryRecords(buffer: Buffer): ParsedZipEntry[] {
-  if (buffer.length > maxArchiveBytes) throw new Error('Vast backup archive is too large.')
-  const eocd = findEndOfCentralDirectory(buffer)
-  const count = buffer.readUInt16LE(eocd + 10)
-  if (count > maxArchiveEntries) throw new Error('Vast backup contains too many files.')
-  const centralOffset = buffer.readUInt32LE(eocd + 16)
-  if (centralOffset >= eocd) throw new Error('Invalid Vast backup central directory offset.')
-  const entries: ParsedZipEntry[] = []
-  const paths = new Set<string>()
-  let totalUncompressedBytes = 0
-  let cursor = centralOffset
-  for (let i = 0; i < count; i += 1) {
-    if (cursor + 46 > eocd) throw new Error('Invalid Vast backup central directory bounds.')
-    if (buffer.readUInt32LE(cursor) !== 0x02014b50) throw new Error('Invalid Vast backup central directory.')
-    const flags = buffer.readUInt16LE(cursor + 8)
-    const method = buffer.readUInt16LE(cursor + 10)
-    const expectedCrc32 = buffer.readUInt32LE(cursor + 16)
-    const compressedSize = buffer.readUInt32LE(cursor + 20)
-    const uncompressedSize = buffer.readUInt32LE(cursor + 24)
-    const nameLength = buffer.readUInt16LE(cursor + 28)
-    const extraLength = buffer.readUInt16LE(cursor + 30)
-    const commentLength = buffer.readUInt16LE(cursor + 32)
-    const localOffset = buffer.readUInt32LE(cursor + 42)
-    if (cursor + 46 + nameLength + extraLength + commentLength > eocd) throw new Error('Invalid Vast backup entry bounds.')
-    const name = buffer.subarray(cursor + 46, cursor + 46 + nameLength).toString('utf8')
-    if (!name || paths.has(name)) throw new Error(`Duplicate or empty Vast backup entry: ${name || '[empty]'}`)
-    paths.add(name)
-    if ((flags & 0x0001) !== 0) throw new Error(`Encrypted Vast backup entries are not supported: ${name}`)
-    if (uncompressedSize > maxEntryBytes) throw new Error(`Vast backup entry is too large: ${name}`)
-    totalUncompressedBytes += uncompressedSize
-    if (totalUncompressedBytes > maxTotalUncompressedBytes) throw new Error('Vast backup expands beyond the allowed total size.')
-    if (
-      uncompressedSize > 1024 * 1024
-      && compressedSize > 0
-      && uncompressedSize / compressedSize > maxCompressionRatio
-      && !isKnownVolatileBackupEntry(name)
-    ) {
-      throw new Error(`Vast backup entry has a suspicious compression ratio: ${name}`)
-    }
-    if (localOffset + 30 > centralOffset) throw new Error('Invalid Vast backup local entry offset.')
-    if (buffer.readUInt32LE(localOffset) !== 0x04034b50) throw new Error('Invalid Vast backup local entry.')
-    const localNameLength = buffer.readUInt16LE(localOffset + 26)
-    const localExtraLength = buffer.readUInt16LE(localOffset + 28)
-    const dataStart = localOffset + 30 + localNameLength + localExtraLength
-    if (dataStart + compressedSize > centralOffset) throw new Error(`Invalid compressed data bounds for ${name}.`)
-    const compressed = buffer.subarray(dataStart, dataStart + compressedSize)
-    entries.push({
-      path: name,
-      compressed,
-      compressedSize,
-      uncompressedSize,
-      compressionMethod: method,
-      expectedCrc32
-    })
-    cursor += 46 + nameLength + extraLength + commentLength
-  }
-  return entries
-}
-
-function inflateZipEntry(entry: ParsedZipEntry): Buffer {
-  const data = entry.compressionMethod === 8
-    ? inflateRawSync(entry.compressed, { maxOutputLength: Math.min(maxEntryBytes, entry.uncompressedSize + 1) })
-    : entry.compressionMethod === 0
-      ? entry.compressed
-      : undefined
-  if (!data) throw new Error(`Unsupported Vast backup compression method for ${entry.path}.`)
-  if (data.length !== entry.uncompressedSize) throw new Error(`Vast backup entry size mismatch: ${entry.path}`)
-  if (crc32(data) !== entry.expectedCrc32) throw new Error(`Vast backup entry CRC mismatch: ${entry.path}`)
-  return data
-}
-
-function parseZipEntries(buffer: Buffer): Array<{ path: string; data: Buffer }> {
-  return parseZipEntryRecords(buffer).map((entry) => ({ path: entry.path, data: inflateZipEntry(entry) }))
-}
-
 function sectionForPath(pathname: string): string {
   const lower = pathname.toLowerCase()
   if (lower === 'vast-data.json') return 'Vast profile JSON'
@@ -423,30 +185,33 @@ interface StagedDataRootReport {
   skippedFileDetails: VastBackupSkippedFile[]
 }
 
-interface CollectedStagedFiles {
-  files: ZipEntryInput[]
-  includedFiles: string[]
-  checksums: Record<string, VastBackupChecksum>
-}
-
 async function copyLiveFileToStaging(input: {
   sourceRoot: string
   stagingRoot: string
   relativePath: string
   skippedFileDetails: VastBackupSkippedFile[]
   hooks?: VastBackupFileOperationHooksForTests
+  signal?: AbortSignal
 }): Promise<void> {
   const normalized = normalizeArchivePath(input.relativePath)
   const source = join(input.sourceRoot, input.relativePath)
   const destination = join(input.stagingRoot, input.relativePath)
+  input.signal?.throwIfAborted()
   try {
     await mkdir(dirname(destination), { recursive: true })
     await withFileRetries(
-      () => copyFile(source, destination),
+      async () => {
+        input.signal?.throwIfAborted()
+        // Recheck the file type after retries and before following the path.
+        if (!(await lstat(source)).isFile()) throw new Error('Not a regular file')
+        await copyFile(source, destination)
+      },
       (attempt) => input.hooks?.beforeCopy?.(normalized, attempt)
     )
   } catch (error) {
+    input.signal?.throwIfAborted()
     if (isCriticalVastData(normalized)) throw new Error(criticalVastDataUnavailableMessage)
+    await rm(destination, { force: true })
     addSkippedFile(input.skippedFileDetails, normalized, fileFailureReason('Copy', error))
   }
 }
@@ -455,8 +220,10 @@ async function collectSkippedLivePath(
   root: string,
   relativePath: string,
   skippedFileDetails: VastBackupSkippedFile[],
-  reason: string
+  reason: string,
+  signal?: AbortSignal
 ): Promise<void> {
+  signal?.throwIfAborted()
   const absolute = join(root, relativePath)
   const normalized = normalizeArchivePath(relativePath)
   let info: Awaited<ReturnType<typeof lstat>>
@@ -478,13 +245,14 @@ async function collectSkippedLivePath(
     return
   }
   if (entries.length === 0) addSkippedFile(skippedFileDetails, normalized, reason)
-  for (const entry of entries) await collectSkippedLivePath(root, join(relativePath, entry), skippedFileDetails, reason)
+  for (const entry of entries) await collectSkippedLivePath(root, join(relativePath, entry), skippedFileDetails, reason, signal)
 }
 
 async function stageDataRootForBackup(
   dataRoot: string,
   stagingRoot: string,
-  hooks?: VastBackupFileOperationHooksForTests
+  hooks?: VastBackupFileOperationHooksForTests,
+  signal?: AbortSignal
 ): Promise<StagedDataRootReport> {
   const sourceRoot = resolve(dataRoot)
   const skippedFileDetails: VastBackupSkippedFile[] = []
@@ -494,10 +262,12 @@ async function stageDataRootForBackup(
     stagingRoot,
     relativePath: 'vast-data.json',
     skippedFileDetails,
-    hooks
+    hooks,
+    signal
   })
 
   async function visit(relativeRoot = ''): Promise<void> {
+    signal?.throwIfAborted()
     const directory = relativeRoot ? join(sourceRoot, relativeRoot) : sourceRoot
     let entries: string[]
     try {
@@ -508,10 +278,12 @@ async function stageDataRootForBackup(
     }
 
     for (const entry of entries) {
+      signal?.throwIfAborted()
       const relativePath = relativeRoot ? join(relativeRoot, entry) : entry
       const normalized = normalizeArchivePath(relativePath)
       const lower = normalized.toLowerCase()
       if (lower === 'vast-data.json') continue
+      if (isNativeProfileArtifact(normalized)) continue
       if (isRetiredProductFilePath(normalized)) continue
       if (isUpdaterProfileBackup(relativePath)) {
         addSkippedFile(
@@ -526,7 +298,8 @@ async function stageDataRootForBackup(
           sourceRoot,
           relativePath,
           skippedFileDetails,
-          shouldSkipDataFile(relativePath) ? 'Volatile browser/cache data is skipped.' : 'Existing backup archives are skipped.'
+          shouldSkipDataFile(relativePath) ? 'Volatile browser/cache data is skipped.' : 'Existing backup archives are skipped.',
+          signal
         )
         continue
       }
@@ -557,83 +330,65 @@ async function stageDataRootForBackup(
         stagingRoot,
         relativePath,
         skippedFileDetails,
-        hooks
+        hooks,
+        signal
       })
     }
   }
 
   await visit()
-  return { skippedFileDetails: sortedSkippedFiles(skippedFileDetails) }
+  return { skippedFileDetails }
 }
 
 async function collectStagedDataFiles(
   stagingRoot: string,
   skippedFileDetails: VastBackupSkippedFile[],
-  hooks?: VastBackupFileOperationHooksForTests
-): Promise<CollectedStagedFiles> {
-  const root = resolve(stagingRoot)
-  const files: ZipEntryInput[] = []
+  hooks?: VastBackupFileOperationHooksForTests,
+  signal?: AbortSignal
+): Promise<string[]> {
   const includedFiles: string[] = []
-  const checksums: Record<string, VastBackupChecksum> = {}
 
   async function visit(relativeRoot = ''): Promise<void> {
-    const directory = relativeRoot ? join(root, relativeRoot) : root
-    let entries: string[]
+    signal?.throwIfAborted()
+    const directory = join(stagingRoot, relativeRoot)
+    let entries: Dirent[]
     try {
-      entries = await withFileRetries(() => readdir(directory))
+      entries = await withFileRetries(() => readdir(directory, { withFileTypes: true }))
     } catch (error) {
-      addSkippedFile(skippedFileDetails, normalizeArchivePath(relativeRoot || '.'), fileFailureReason('Read staged directory', error))
+      addSkippedFile(skippedFileDetails, relativeRoot, fileFailureReason('Read staged directory', error))
       return
     }
-
     for (const entry of entries) {
-      const relativePath = relativeRoot ? join(relativeRoot, entry) : entry
-      const normalized = normalizeArchivePath(relativePath)
-      const absolute = join(root, relativePath)
-      let info: Awaited<ReturnType<typeof lstat>>
-      try {
-        info = await withFileRetries(() => lstat(absolute))
-      } catch (error) {
-        if (isCriticalVastData(normalized)) throw new Error(criticalVastDataUnavailableMessage)
-        addSkippedFile(skippedFileDetails, normalized, fileFailureReason('Inspect staged file', error))
-        continue
-      }
-      if (info.isDirectory()) {
+      signal?.throwIfAborted()
+      const relativePath = join(relativeRoot, entry.name)
+      if (entry.isDirectory()) {
         await visit(relativePath)
         continue
       }
-      if (!info.isFile()) continue
-      if (info.size > maxEntryBytes) {
-        if (isCriticalVastData(normalized)) throw new Error(criticalVastDataUnavailableMessage)
-        addSkippedFile(skippedFileDetails, normalized, `File is larger than the ${maxEntryBytes} byte backup entry limit.`)
-        continue
-      }
-
-      let data: Buffer
+      if (!entry.isFile()) continue
+      const normalized = normalizeArchivePath(relativePath)
       try {
-        data = await withFileRetries(
-          () => readFile(absolute),
-          (attempt) => hooks?.beforeRead?.(normalized, attempt)
-        )
+        const absolute = join(stagingRoot, relativePath)
+        await withFileRetries(async () => {
+          signal?.throwIfAborted()
+          const file = await open(absolute, 'r')
+          try {
+            if ((await file.stat()).size > maxEntryBytes) throw new Error('File is larger than the backup entry limit.')
+          } finally {
+            await file.close()
+          }
+        }, (attempt) => hooks?.beforeRead?.(normalized, attempt))
+        includedFiles.push(normalized)
       } catch (error) {
+        signal?.throwIfAborted()
         if (isCriticalVastData(normalized)) throw new Error(criticalVastDataUnavailableMessage)
         addSkippedFile(skippedFileDetails, normalized, fileFailureReason('Read staged file', error))
-        continue
-      }
-
-      const archivePath = `data/${normalized}`
-      files.push({ path: archivePath, data })
-      includedFiles.push(normalized)
-      checksums[archivePath] = {
-        sha256: createHash('sha256').update(data).digest('hex'),
-        sizeBytes: data.length
       }
     }
   }
 
   await visit()
-  includedFiles.sort()
-  return { files, includedFiles, checksums }
+  return includedFiles.sort()
 }
 
 function backupReadme(manifest: VastBackupManifest): string {
@@ -706,26 +461,32 @@ export function validateBackupManifest(manifest: unknown): { ok: true } | { ok: 
   return { ok: true }
 }
 
+// The staging directory is an owned sibling of its destination. Promotion then
+// works when the profile or export is on a different volume from the temp folder.
+async function siblingStaging(destination: string): Promise<string> {
+  const parent = dirname(resolve(destination))
+  await mkdir(parent, { recursive: true })
+  return mkdtemp(join(parent, '.vast-backup-'))
+}
+
 export async function createVastBackupArchive(options: CreateVastBackupOptions): Promise<CreateVastBackupReport> {
+  const { signal } = options
+  signal?.throwIfAborted()
   const stagingRoot = await mkdtemp(join(tmpdir(), 'vast-backup-stage-'))
+  let outputRoot: string | undefined
   try {
-    const staged = await stageDataRootForBackup(options.dataRoot, stagingRoot, options.fileOperationHooksForTests)
-    const skippedFileDetails = [...staged.skippedFileDetails]
-    const collected = await collectStagedDataFiles(stagingRoot, skippedFileDetails, options.fileOperationHooksForTests)
+    const { skippedFileDetails } = await stageDataRootForBackup(options.dataRoot, stagingRoot, options.fileOperationHooksForTests, signal)
+    const includedFiles = await collectStagedDataFiles(stagingRoot, skippedFileDetails, options.fileOperationHooksForTests, signal)
+    if (!includedFiles.includes('vast-data.json')) throw new Error(criticalVastDataUnavailableMessage)
     const sortedSkippedFileDetails = sortedSkippedFiles(skippedFileDetails)
     const skippedFiles = skippedFilePaths(sortedSkippedFileDetails)
-    const includedSections = [...new Set(collected.includedFiles.map(sectionForPath))].sort()
     const excludedSections = [
       ...(sortedSkippedFileDetails.some((item) => item.reason.startsWith('Volatile browser/cache data is skipped.'))
-        ? ['Volatile browser caches and updater scratch files']
-        : []),
+        ? ['Volatile browser caches and updater scratch files'] : []),
       ...(sortedSkippedFileDetails.some((item) => item.reason.startsWith('Updater profile backups are skipped'))
-        ? ['Redundant updater profile backups']
-        : []),
+        ? ['Redundant updater profile backups'] : []),
       ...(sortedSkippedFileDetails.some(shouldWarnForSkippedFile) ? ['Skipped locked, unavailable, or unsafe non-critical files'] : [])
     ]
-    const vastDataIncluded = collected.includedFiles.includes('vast-data.json')
-    if (!vastDataIncluded) throw new Error(criticalVastDataUnavailableMessage)
     const manifest: VastBackupManifest = {
       product: 'Vast',
       appId: options.appId,
@@ -733,82 +494,51 @@ export async function createVastBackupArchive(options: CreateVastBackupOptions):
       appVersion: options.appVersion,
       platform: options.platform,
       createdAt: new Date().toISOString(),
-      includedSections,
+      includedSections: [...new Set(includedFiles.map(sectionForPath))].sort(),
       excludedSections,
-      includedFileCount: collected.includedFiles.length,
+      includedFileCount: includedFiles.length,
       skippedFileCount: skippedFiles.length,
       skippedFiles: sortedSkippedFileDetails,
-      vastDataIncluded,
-      checksums: collected.checksums,
+      vastDataIncluded: true,
+      checksums: {},
       warnings: defaultWarnings(sortedSkippedFileDetails)
     }
-    options.manifestTransformForTests?.(manifest)
-    const manifestData = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
-    let entries: ZipEntryInput[] = [
-      { path: 'manifest.json', data: manifestData },
-      { path: 'README.md', data: Buffer.from(backupReadme(manifest), 'utf8') },
-      ...collected.files
-    ]
-    for (const entry of options.extraEntriesForTests ?? []) {
-      entries.push({ path: entry.path, data: typeof entry.data === 'string' ? Buffer.from(entry.data, 'utf8') : entry.data })
-    }
-    const omitted = new Set(options.omitArchiveEntriesForTests ?? [])
-    entries = entries
-      .filter((entry) => !omitted.has(entry.path))
-      .map((entry) => {
-        const override = options.archiveEntryOverridesForTests?.[entry.path]
-        return override === undefined
-          ? entry
-          : { path: entry.path, data: typeof override === 'string' ? Buffer.from(override, 'utf8') : override }
-      })
-
-    if (entries.length > maxArchiveEntries) {
-      throw new Error(`Vast profile contains too many files to create an importable backup (maximum ${maxArchiveEntries}).`)
-    }
-    const totalUncompressedBytes = entries.reduce((total, entry) => total + entry.data.length, 0)
-    if (totalUncompressedBytes > maxTotalUncompressedBytes) {
-      throw new Error('Vast profile expands beyond the maximum importable backup size.')
-    }
-
-    const archive = zipEntries(entries)
-    if (archive.length > maxArchiveBytes) {
-      throw new Error('Vast profile produces a backup archive larger than the import limit.')
-    }
-    await mkdir(dirname(options.destinationPath), { recursive: true })
-    const tempPath = `${options.destinationPath}.${process.pid}.${Date.now()}.tmp`
-    await writeFile(tempPath, archive)
-    await rename(tempPath, options.destinationPath)
+    outputRoot = await siblingStaging(options.destinationPath)
+    const archive = join(outputRoot, 'backup.vastbackup')
+    await runBackupHelper({ action: 'pack', root: stagingRoot, archive, files: includedFiles }, options, (checksums) => {
+      manifest.checksums = checksums as VastBackupManifest['checksums']
+      const validation = validateBackupManifest(manifest)
+      if (!validation.ok) throw new Error(validation.error)
+      return { manifest: JSON.stringify(manifest, null, 2) + '\n', readme: backupReadme(manifest) }
+    })
+    signal?.throwIfAborted()
+    options.onCommit?.()
+    await rename(archive, options.destinationPath)
     return {
       ok: true,
       path: options.destinationPath,
-      includedFiles: collected.includedFiles,
+      includedFiles,
       skippedFiles,
-      includedFileCount: collected.includedFiles.length,
+      includedFileCount: includedFiles.length,
       skippedFileCount: skippedFiles.length,
       skippedFileDetails: sortedSkippedFileDetails,
-      vastDataIncluded,
+      vastDataIncluded: true,
       manifest
     }
   } finally {
-    await rm(stagingRoot, { recursive: true, force: true }).catch(() => undefined)
+    await Promise.all([cleanupStaging(stagingRoot), outputRoot && cleanupStaging(outputRoot)])
   }
 }
 
-function assertSafeArchivePath(destinationRoot: string, entryPath: string): string {
-  const normalized = entryPath.replace(/\\/g, '/')
-  if (!normalized || normalized.startsWith('/') || normalized.includes('..') || /^[a-z]:/i.test(normalized)) {
-    throw new Error(`Unsafe archive entry: ${entryPath}`)
-  }
-  const destination = resolve(destinationRoot, normalized)
-  const root = resolve(destinationRoot)
-  const rel = relative(root, destination)
-  if (!rel || rel.startsWith('..')) throw new Error(`Unsafe archive entry: ${entryPath}`)
-  return destination
+async function cleanupStaging(path: string): Promise<void> {
+  await rm(path, { recursive: true, force: true, maxRetries: 3 }).catch((error) => {
+    console.warn('[backup] Could not remove staging directory:', error)
+  })
 }
 
 export async function listZipEntries(archivePath: string): Promise<string[]> {
-  const archive = await readArchiveWithinLimit(archivePath)
-  return parseZipEntryRecords(archive).map((entry) => entry.path).sort()
+  const result = await runBackupHelper<{ files: string[] }>({ action: 'list', archive: resolve(archivePath) }, {})
+  return result.files.sort()
 }
 
 export async function extractVastBackupArchive(
@@ -816,65 +546,45 @@ export async function extractVastBackupArchive(
   destinationRoot: string,
   options: ExtractVastBackupOptions = {}
 ): Promise<{ manifest: VastBackupManifest; extractedFiles: string[] }> {
-  const archive = await readArchiveWithinLimit(archivePath)
-  const entries = parseZipEntryRecords(archive)
-  const entryByPath = new Map(entries.map((entry) => [entry.path, entry]))
-  const manifestEntry = entryByPath.get('manifest.json')
-  if (!manifestEntry) throw new Error('Vast backup manifest is missing.')
-  const manifest = JSON.parse(inflateZipEntry(manifestEntry).toString('utf8')) as VastBackupManifest
-  const validation = validateBackupManifest(manifest)
-  if (!validation.ok) throw new Error(validation.error)
-
-  const expectedDataPaths = new Set(Object.keys(manifest.checksums))
-  const permittedPaths = new Set(['manifest.json', 'README.md', ...expectedDataPaths])
-  for (const entry of entries) {
-    assertSafeArchivePath(destinationRoot, entry.path)
-    if (!permittedPaths.has(entry.path)) throw new Error(`Unexpected file in Vast backup: ${entry.path}`)
-  }
-  for (const path of expectedDataPaths) {
-    if (!entryByPath.has(path)) throw new Error(`Vast backup is missing expected file: ${path}`)
-  }
-
-  const staging = await mkdtemp(join(tmpdir(), 'vast-backup-extract-'))
-  let previousDestination: string | undefined
+  options.signal?.throwIfAborted()
+  const destination = resolve(destinationRoot)
+  const operationRoot = await siblingStaging(destination)
+  const staging = join(operationRoot, 'incoming')
+  const previous = join(operationRoot, 'previous')
+  let keepForRecovery = false
   try {
-    const extractedFiles: string[] = []
-    for (const entry of entries) {
-      const destination = assertSafeArchivePath(staging, entry.path)
-      const data = inflateZipEntry(entry)
-      const expectedChecksum = manifest.checksums[entry.path]
-      if (expectedChecksum) {
-        if (data.length !== expectedChecksum.sizeBytes) throw new Error(`Vast backup size mismatch: ${entry.path}`)
-        const actualChecksum = createHash('sha256').update(data).digest('hex')
-        if (actualChecksum.toLowerCase() !== expectedChecksum.sha256.toLowerCase()) {
-          throw new Error(`Vast backup checksum mismatch: ${entry.path}`)
+    await mkdir(staging)
+    const extracted = await runBackupHelper<{ manifest: VastBackupManifest; extractedFiles: string[] }>(
+      { action: 'extract', archive: resolve(archivePath), staging }, options
+    )
+    await options.beforeActivateForTests?.()
+    options.signal?.throwIfAborted()
+    options.onCommit?.()
+    // Keep the prior tree until the replacement rename succeeds. Never remove
+    // the prior tree if rollback itself fails.
+    let movedPrevious = false
+    try {
+      await lstat(destination)
+      await rename(destination, previous)
+      movedPrevious = true
+    } catch (error) {
+      if (fileErrorCode(error) !== 'ENOENT') throw error
+    }
+    try {
+      await rename(staging, destination)
+    } catch (error) {
+      if (movedPrevious) {
+        try {
+          await rename(previous, destination)
+        } catch (rollbackError) {
+          keepForRecovery = true
+          throw new AggregateError([error, rollbackError], 'Could not activate the backup. Previous data is available at ' + previous)
         }
       }
-      if (entry.path === 'data/vast-data.json') {
-        const parsed = JSON.parse(data.toString('utf8')) as unknown
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Imported Vast data is invalid.')
-      }
-      if (isRetiredProductFilePath(entry.path)) continue
-      await mkdir(dirname(destination), { recursive: true })
-      await writeFile(destination, data)
-      extractedFiles.push(entry.path)
+      throw error
     }
-    await options.beforeActivateForTests?.()
-    await mkdir(dirname(destinationRoot), { recursive: true })
-    const destinationExists = await stat(destinationRoot).then(() => true).catch(() => false)
-    if (destinationExists) {
-      previousDestination = `${destinationRoot}.previous-${process.pid}-${Date.now()}`
-      await rename(destinationRoot, previousDestination)
-    }
-    await rename(staging, destinationRoot)
-    if (previousDestination) await rm(previousDestination, { recursive: true, force: true })
-    return { manifest, extractedFiles: extractedFiles.sort() }
-  } catch (error) {
-    await rm(staging, { recursive: true, force: true }).catch(() => undefined)
-    if (previousDestination) {
-      const destinationExists = await stat(destinationRoot).then(() => true).catch(() => false)
-      if (!destinationExists) await rename(previousDestination, destinationRoot).catch(() => undefined)
-    }
-    throw error
+    return { manifest: extracted.manifest, extractedFiles: extracted.extractedFiles.sort() }
+  } finally {
+    if (!keepForRecovery) await cleanupStaging(operationRoot)
   }
 }

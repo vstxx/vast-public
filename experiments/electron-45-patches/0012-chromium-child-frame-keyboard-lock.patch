@@ -1,0 +1,65 @@
+Subject: Let a <webview> guest's view lock the window's keyboard
+Bug: Keyboard Lock granted to an inner WebContents captured no system keys
+
+The system key hook (Alt+Tab, Win, Esc) belongs to the window's root view.
+RenderWidgetHostViewChildFrame, used by <webview> guests, inherited the
+NOTIMPLEMENTED LockKeyboard() from RenderWidgetHostViewBase, so a lock that
+the embedder allowed (0011) never took effect. Forward LockKeyboard(),
+UnlockKeyboard() and IsKeyboardLocked() to the root view. Captured keys reach
+the focused guest through the normal key routing (GetFocusedRenderWidgetHost).
+diff --git a/content/browser/renderer_host/render_widget_host_view_child_frame.cc b/content/browser/renderer_host/render_widget_host_view_child_frame.cc
+index 52bcef5b24..9befd6829a 100644
+--- a/content/browser/renderer_host/render_widget_host_view_child_frame.cc
++++ b/content/browser/renderer_host/render_widget_host_view_child_frame.cc
+@@ -712,6 +712,37 @@ void RenderWidgetHostViewChildFrame::ClearKeyboardTriggeredTooltip() {
+   root_view->ClearKeyboardTriggeredTooltip();
+ }
+ 
++// Keyboard Lock is granted to top-level browsing contexts. An inner
++// WebContents (a <webview> guest) can be one when its embedder opts in via
++// WebContentsDelegate::AllowKeyboardLockForInnerContents(); the system key hook
++// belongs to the window, so the guest's view locks the root view's keyboard.
++// Captured keys are then routed to the focused guest like any other key event.
++bool RenderWidgetHostViewChildFrame::LockKeyboard(
++    std::optional<base::flat_set<ui::DomCode>> codes) {
++  if (!frame_connector_)
++    return false;
++  auto* root_view = frame_connector_->GetRootRenderWidgetHostView();
++  if (!root_view || root_view == this)
++    return false;
++  keyboard_locked_ = root_view->LockKeyboard(std::move(codes));
++  return keyboard_locked_;
++}
++
++void RenderWidgetHostViewChildFrame::UnlockKeyboard() {
++  if (!keyboard_locked_)
++    return;
++  keyboard_locked_ = false;
++  if (!frame_connector_)
++    return;
++  auto* root_view = frame_connector_->GetRootRenderWidgetHostView();
++  if (root_view && root_view != this)
++    root_view->UnlockKeyboard();
++}
++
++bool RenderWidgetHostViewChildFrame::IsKeyboardLocked() {
++  return keyboard_locked_;
++}
++
+ RenderWidgetHostViewBase* RenderWidgetHostViewChildFrame::GetParentViewInput() {
+   if (!frame_connector_)
+     return nullptr;
+diff --git a/content/browser/renderer_host/render_widget_host_view_child_frame.h b/content/browser/renderer_host/render_widget_host_view_child_frame.h
+index 39d4927522..241e363d6b 100644
+--- a/content/browser/renderer_host/render_widget_host_view_child_frame.h
++++ b/content/browser/renderer_host/render_widget_host_view_child_frame.h
+@@ -146,6 +146,9 @@ class CONTENT_EXPORT RenderWidgetHostViewChildFrame
+   void UpdateTooltipFromKeyboard(const std::u16string& tooltip_text,
+                                  const gfx::Rect& bounds) override;
+   void ClearKeyboardTriggeredTooltip() override;
++  bool LockKeyboard(std::optional<base::flat_set<ui::DomCode>> codes) override;
++  void UnlockKeyboard() override;
++  bool IsKeyboardLocked() override;
+   void GestureEventAck(const blink::WebGestureEvent& event,
+                        blink::mojom::InputEventResultSource ack_source,
+                        blink::mojom::InputEventResultState ack_result) override;

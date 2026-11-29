@@ -172,11 +172,8 @@ export function AvidaePage(): JSX.Element {
                 )}
                 {module && !moduleReady ? moduleLabel(module) : statusLabel(status?.state ?? 'starting')}
               </div>
-              <p className="mt-4 text-sm leading-7 text-vast-soft md:text-base">
-                Edit, convert, record and download video and audio — all in one place.
-              </p>
-              <p className="mt-2 text-[13px] leading-6 text-vast-soft">
-                Video &amp; Audio is experimental Labs software, please report any bugs on our{" "}
+              <p className="mt-4 text-[13px] leading-6 text-vast-soft">
+                Labs feature. Report bugs on{" "}
                 <button
                   type="button"
                   onClick={() => runtime.openUrlInNewTab('https://discord.gg/QmQ54MArrB')}

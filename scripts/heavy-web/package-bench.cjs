@@ -2,7 +2,7 @@
 // Packages the current tree like the Store route (patched runtime, fuses,
 // electron-builder --dir, Store development metadata) into .vast-build/heavy-web/<label>,
 // so A/B variants run as real packaged builds without touching release/.
-// Usage: node scripts/heavy-web/package-bench.cjs --label=<name> [--obfuscate=1]
+// Usage: node scripts/heavy-web/package-bench.cjs --label=<name>
 const { spawnSync } = require('node:child_process')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -19,10 +19,9 @@ const env = {
   VAST_DISTRIBUTION_CHANNEL: 'microsoft-store',
   VAST_UPDATE_ENABLED: '0',
   // The Store development profile: same runtime and packaging, without the
-  // public-release metadata gates (commit pinning, Relay, obfuscation).
+  // public-release metadata gates (commit pinning and Relay).
   VAST_RELEASE_CHANNEL: 'dev',
   VAST_PRIVATE_BUILD: '1',
-  VAST_OBFUSCATE: args.obfuscate === '1' ? '1' : '0',
   VAST_RELAY_ENABLED: '0',
   CSC_IDENTITY_AUTO_DISCOVERY: 'false',
   VAST_PATCHED_ELECTRON_DIST: defaultOutputPath(compatibilityManifest)
@@ -36,7 +35,6 @@ function run(command, commandArgs) {
 }
 
 run(process.execPath, ['scripts/build-app.cjs'])
-if (args.obfuscate === '1') run(process.execPath, ['scripts/obfuscate-build.cjs'])
 const config = path.join(root, '.vast-build', 'heavy-web', `builder-${args.label}.cjs`)
 fs.mkdirSync(path.dirname(config), { recursive: true })
 fs.writeFileSync(config, `const base = require(${JSON.stringify(path.join(root, 'scripts', 'electron-builder-store.cjs'))})

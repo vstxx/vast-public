@@ -17,16 +17,11 @@ test('packaged splash loads the same wordmark artwork used in development', () =
     resource.from === 'assets/logos/vast.png' && resource.to === 'app-wordmark.png'))
 })
 
-test('splash document keeps the cropped, centered logo treatment', () => {
-  assert.match(logoRule, /position:\s*absolute;/)
-  assert.match(logoRule, /left:\s*calc\(50%\s*-\s*2\.07%\);/)
-  assert.match(logoRule, /top:\s*calc\(50%\s*-\s*5\.4%\);/)
-  assert.match(logoRule, /width:\s*321\.3%;/)
-  assert.match(logoRule, /max-width:\s*none;/)
-  assert.match(logoRule, /height:\s*auto;/)
-  assert.match(logoRule, /aspect-ratio:\s*4\s*\/\s*1;/)
+test('splash fills a frame shaped like the tightly cropped wordmark', () => {
+  assert.match(documentSource, /aspect-ratio:\s*1358\s*\/\s*203;/)
+  assert.match(logoRule, /width:\s*100%;/)
+  assert.match(logoRule, /height:\s*100%;/)
   assert.match(logoRule, /object-fit:\s*contain;/)
-  assert.match(logoRule, /transform:\s*translate\(-50%,\s*-50%\);/)
 })
 
 test('splash animation avoids large blur filters that lower launch FPS', () => {

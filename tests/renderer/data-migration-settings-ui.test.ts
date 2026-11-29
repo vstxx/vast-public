@@ -19,13 +19,11 @@ test('settings data section exposes full migration actions', () => {
   assert.doesNotMatch(settingsSource, /Migration report/)
 })
 
-test('settings full export flushes current renderer state before invoking full backup', () => {
-  const helperStart = settingsSource.indexOf('const exportFullBackupFromSettings')
-  assert.notEqual(helperStart, -1)
-  const helperSource = settingsSource.slice(helperStart, settingsSource.indexOf('const refreshDataPathInfo', helperStart))
-  assert.match(helperSource, /window\.vast\.storage\.flush\(state\.toPersistedData\(\)\)/)
-  assert.match(helperSource, /return window\.vast\.storage\.exportFullBackup\(\)/)
-  assert.ok(helperSource.indexOf('window.vast.storage.flush') < helperSource.indexOf('window.vast.storage.exportFullBackup'))
+test('settings backup and migration actions flush current renderer state first', () => {
+  assert.match(settingsSource, /if \(action !== 'open'\) \{[\s\S]*?await flushProfile\(\)[\s\S]*?const result = await task\(\)/)
+  assert.match(settingsSource, /runDataAction\('export', \(\) => window\.vast\.storage\.exportFullBackup\(\)\)/)
+  assert.match(settingsSource, /runDataAction\('import', \(\) => window\.vast\.storage\.importFullBackup\(\)\)/)
+  assert.match(settingsSource, /runDataAction\('change', \(\) => window\.vast\.dataPath\.changeDataDirectory\(\)\)/)
 })
 
 test('legacy JSON import and export options are completely removed from settings', () => {

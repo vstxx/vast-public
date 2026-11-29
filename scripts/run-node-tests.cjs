@@ -1,6 +1,7 @@
 const { readdirSync, statSync } = require('node:fs')
 const { join } = require('node:path')
 const { spawnSync } = require('node:child_process')
+const { buildNativeHelpers } = require('./build-native-helpers.cjs')
 
 const root = join(__dirname, '..')
 const testsRoot = join(root, 'tests')
@@ -25,6 +26,7 @@ if (ece.error || ece.status !== 0) process.exit(ece.status ?? 1)
 
 const adblock = runPreparation('build-adblock-extension.mjs')
 if (adblock.error || adblock.status !== 0) process.exit(adblock.status ?? 1)
+buildNativeHelpers()
 
 function collect(dir) {
   const entries = readdirSync(dir)

@@ -70,8 +70,14 @@ test('Sidebar sheen and active-download toast remain visually restrained', () =>
 
 test('Vast notification surfaces share one geometry contract', () => {
   assert.match(notificationCardSource, /vast-notification-card/)
-  assert.match(stylesSource, /\.vast-notification-stack,[\s\S]{0,140}width:\s*min\(25rem, calc\(100vw - 2\.5rem\)\)/)
-  assert.match(stylesSource, /\.vast-notification-card\s*\{[^}]*min-height:\s*104px;[^}]*border-radius:\s*var\(--vast-radius-card\);[^}]*padding:\s*16px;/s)
+  assert.match(stylesSource, /\.vast-notification-stack,[\s\S]{0,140}width:\s*min\(22rem, calc\(100vw - 2\.5rem\)\)/)
+  assert.match(stylesSource, /\.vast-notification-card\s*\{[^}]*border-radius:\s*var\(--vast-radius-card\);[^}]*padding:\s*10px 12px;/s)
+  // Clicking a notification dismisses it; downloads no longer repeat a boxed detail line.
+  assert.match(notificationsSource, /onDismiss\(toast\.id\)\s*\}\}/)
+  assert.doesNotMatch(appSource, /ready in your Downloads panel/)
+  // Cards fit their content: no fixed height, and the icon has no tile behind it.
+  assert.doesNotMatch(stylesSource, /\.vast-notification-card\s*\{[^}]*min-height/s)
+  assert.doesNotMatch(notificationsSource, /vast-notification-icon[^"]*border/)
   assert.equal((notificationsSource.match(/<NotificationCard/g) ?? []).length, 2)
   assert.match(notificationsSource, /vast-notification-icon/)
   assert.match(notificationsSource, /vast-notification-message/)
@@ -95,7 +101,7 @@ test('top chrome and Labs surfaces avoid white decorative gradients', () => {
   }
 })
 
-test('New Tab owns its canvas while horizontal chrome dividers remain neutral', () => {
+test('New Tab owns its canvas while horizontal chrome uses a single neutral bottom divider', () => {
   assert.match(appSource, /activeTabIsNewTab = activeTabUrl === INTERNAL_NEW_TAB_URL/)
   assert.match(appSource, /activeTabIsNewTab \? 'is-new-tab' : ''/)
   assert.match(stylesSource, /\.app-shell\.is-new-tab \.app-main-surface,[\s\S]*?\.browser-stage\.is-new-tab \.browser-stage-pane\s*{[^}]*background:\s*transparent !important;/s)
@@ -103,11 +109,10 @@ test('New Tab owns its canvas while horizontal chrome dividers remain neutral', 
   assert.match(stylesSource, /\.new-tab-page\s*{[^}]*background-color:\s*#020202 !important;[^}]*background-image:\s*none !important;/s)
   assert.match(stylesSource, /\.new-tab-page\[data-new-tab-background='custom'\]\s*{[^}]*background-image:\s*var\(--vast-new-tab-image, none\) !important;/s)
   assert.match(stylesSource, /\.horizontal-chrome\s*{[^}]*--horizontal-chrome-divider:\s*rgba\(255, 255, 255, 0\.055\);[^}]*background-image:\s*none !important;[^}]*border-bottom-color:\s*var\(--horizontal-chrome-divider\) !important;/s)
-  assert.match(stylesSource, /\.horizontal-chrome \.address-bar-divider\s*{[^}]*border-top:\s*1px solid var\(--horizontal-chrome-divider\);[^}]*background:\s*none;/s)
+  assert.doesNotMatch(addressBarSource, /address-bar-divider/)
   assert.match(stylesSource, /\.horizontal-bookmarks-bar:not\(\.purist-bookmarks-bar\)\s*{[^}]*border-top:\s*0 !important;/s)
   assert.match(stylesSource, /\.horizontal-chrome::before,[\s\S]*?\.horizontal-chrome::after\s*{[^}]*content:\s*none;[^}]*display:\s*none !important;/s)
   assert.doesNotMatch(horizontalChromeSource, /border-t/)
-  assert.doesNotMatch(addressBarSource, /address-bar-divider[^\n]*gradient|address-bar-divider[^\n]*vast-cyan/)
 })
 
 test('Smart Unload uses explicit surfaces for every selected theme', () => {

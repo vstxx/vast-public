@@ -113,7 +113,7 @@ function TabGroupSectionComponent({
             <MoreHorizontal className="h-3.5 w-3.5" />
           </button>
           {menuOpen && (
-            <div className="absolute right-0 top-7 z-30 w-52 rounded-card border border-white/10 bg-[#0d0d0d]/98 p-2 shadow-glass backdrop-blur-xl">
+            <div className="tab-group-menu vast-menu-surface absolute right-0 top-7 z-30 w-52 border border-white/10 bg-[#0d0d0d]/98 shadow-glass backdrop-blur-xl">
               <button
                 type="button"
                 onClick={() => {
@@ -126,7 +126,7 @@ function TabGroupSectionComponent({
                     onConfirm: (name) => updateGroup(group.id, { name })
                   })
                 }}
-                className="flex h-9 w-full items-center gap-2 rounded-control px-2 text-left text-xs text-vast-soft hover:bg-white/[0.07] hover:text-white"
+                className="vast-menu-row flex h-9 w-full items-center gap-2 px-2 text-left text-xs text-vast-soft hover:bg-white/[0.07] hover:text-white"
               >
                 <Edit3 className="h-3.5 w-3.5 text-vast-cyan" />
                 Rename

@@ -23,7 +23,8 @@ test('horizontal titlebar leaves blank tab-strip space draggable', () => {
 test('tab overflow is aligned and exposes lifecycle plus direct close controls', () => {
   assert.match(source, /overflowRef[^\n]*translate-y-1 self-center/)
   assert.match(source, /function overflowTabState\(tab: Tab, active: boolean\)/)
-  for (const state of ['Crashed', 'Load failed', 'Active', 'Sleeping', 'Unloaded', 'Ready']) {
+  // A hidden tab whose page is live is Ready; only an unloaded page is Asleep.
+  for (const state of ['Crashed', 'Load failed', 'Active', 'Asleep', 'Ready']) {
     assert.match(source, new RegExp(`label: '${state}`))
   }
   assert.match(source, /label: `Loading \$\{/)

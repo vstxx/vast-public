@@ -37,8 +37,6 @@
     inset 0 1px 0 rgba(255, 255, 255, 0.09),
     inset 0 -1px 0 rgba(0, 0, 0, 0.1),
     0 12px 34px rgba(0, 0, 0, 0.22);
-  backdrop-filter: blur(calc(var(--vast-effective-blur) + 8px)) saturate(var(--vast-saturation));
-  -webkit-backdrop-filter: blur(calc(var(--vast-effective-blur) + 8px)) saturate(var(--vast-saturation));
   transform: translateZ(0);
 }
 
@@ -52,13 +50,15 @@
 }
 
 .purist-chrome-surface::before {
-  inset: 1px;
-  background: linear-gradient(105deg, rgba(255, 255, 255, 0.075), transparent 22%, transparent 78%, rgba(255, 255, 255, 0.025));
-  opacity: 0.72;
+  inset: 0;
+  /* Keep the island's filter behind the controls so suggestions can sample
+     the page below the island. A filter on the parent clips that backdrop. */
+  backdrop-filter: blur(calc(var(--vast-effective-blur) + 8px)) saturate(var(--vast-saturation));
 }
 
 .purist-chrome-surface::after {
   inset: 0;
+  background: linear-gradient(105deg, rgba(255, 255, 255, 0.054), transparent 22%, transparent 78%, rgba(255, 255, 255, 0.018));
   box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.12);
 }
 
@@ -251,6 +251,7 @@
 }
 
 .purist-tab.is-active .purist-tab-surface {
+  transition-property: padding-right;
   border-color: color-mix(in srgb, var(--vast-border) 34%, transparent);
   background: color-mix(in srgb, var(--vast-surface-strong) 68%, transparent);
   color: var(--vast-text);
@@ -258,11 +259,6 @@
     inset 0 1px 0 rgba(255, 255, 255, 0.045),
     0 5px 15px rgba(0, 0, 0, 0.13);
   opacity: 1;
-}
-
-.purist-tab.is-drag-target .purist-tab-surface {
-  border-color: color-mix(in srgb, var(--vast-accent) 50%, transparent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--vast-accent) 22%, transparent);
 }
 
 .purist-tab:not(.is-pinned):hover .purist-tab-surface,
@@ -335,9 +331,8 @@
 }
 
 .address-bar-purist .vast-top-address-purist {
-  height: 36px !important;
+  --vast-address-radius-target: var(--vast-radius-control);
   border-color: color-mix(in srgb, var(--vast-border) 22%, transparent);
-  border-radius: var(--vast-radius-control) !important;
   background: color-mix(in srgb, var(--vast-surface) 58%, transparent);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.035),
@@ -347,7 +342,7 @@
   backdrop-filter: blur(var(--vast-effective-blur)) saturate(var(--vast-saturation));
 }
 
-.address-bar-purist .vast-top-address-purist:focus-within {
+.address-bar-purist .vast-top-address-purist:focus-within:where(:not(.has-suggestions)) {
   border-color: color-mix(in srgb, var(--vast-accent) 32%, var(--vast-border));
   background: color-mix(in srgb, var(--vast-surface-strong) 72%, transparent);
   box-shadow:
@@ -380,8 +375,7 @@
   color: color-mix(in srgb, var(--vast-muted) 82%, transparent);
 }
 
-.address-bar-purist .address-bar-disclosure,
-.address-bar-purist .address-bar-divider {
+.address-bar-purist .address-bar-disclosure {
   display: none;
 }
 
@@ -526,9 +520,12 @@
     padding-inline: 5px !important;
   }
 
-  .address-bar-purist .vast-top-address-purist {
+  .address-bar-purist .address-bar-form {
+    --vast-address-inset: 0.625rem;
+  }
+
+  .address-bar-purist .address-bar-field {
     gap: 6px;
-    padding-inline: 10px;
   }
 
   .purist-chrome .address-bar-controls {
@@ -555,6 +552,10 @@
   .purist-chrome-surface,
   .purist-workspace-popover [data-testid='workspace-popover'] {
     background: var(--vast-panel) !important;
+  }
+
+  .purist-chrome-surface::before,
+  .purist-workspace-popover [data-testid='workspace-popover'] {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
   }

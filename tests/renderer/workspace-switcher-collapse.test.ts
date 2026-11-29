@@ -35,5 +35,5 @@ test('the animation only touches transform and opacity, and respects reduced mot
 test('the tab list below glides with the switcher', () => {
   const sidebar = read('tabs/Sidebar.tsx')
   assert.match(sidebar, /<WorkspaceSwitcher compact=\{showCompactContents\} followRef=\{tabsListRef\} \/>/)
-  assert.match(sidebar, /<div ref=\{tabsListRef\} className="space-y-1" data-testid="vertical-tabs-list">/)
+  assert.match(sidebar, /<div\s+ref=\{tabsListRef\}[\s\S]*?className="relative space-y-1"\s+data-testid="vertical-tabs-list"\s*>/)
 })

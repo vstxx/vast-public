@@ -157,6 +157,7 @@ try {
 
   const asar = require('@electron/asar')
   const appAsar = join(unpackRoot, 'resources', 'app.asar')
+  const performanceBudget = require('./check-performance-budget.cjs').checkPackagedPerformanceBudget(appAsar)
   const guestWheelListeners = assertPassiveGuestWheelListeners(asar.extractFile(appAsar, 'out\\preload\\guest.js').toString('utf8'))
   const metadata = JSON.parse(asar.extractFile(appAsar, 'out\\release-build-metadata.json').toString('utf8'))
   if (metadata.version !== packageVersion) throw new Error('Packaged build metadata version does not match package.json.')
@@ -165,7 +166,6 @@ try {
   if (!development) {
     if (!/^[a-f0-9]{40}$/i.test(String(metadata.sourceCommit || ''))) throw new Error('Production Store package is missing its exact source commit.')
     if (!['beta', 'stable'].includes(metadata.releaseChannel) || metadata.privateBuild !== false) throw new Error('Production Store package is not public beta/stable scoped.')
-    if (metadata.obfuscationEnabled !== true) throw new Error('Production Store package is not obfuscated.')
     if (metadata.signaturePolicy !== 'microsoft-store-submission') throw new Error('Production Store package has the wrong signing policy.')
     if (metadata.releaseRepo !== 'vstxx/vast-public') throw new Error('Production Store package has the wrong public release repository.')
     if (metadata.relay?.environment !== 'production' || metadata.relay?.endpoint !== 'https://relay.vastbrowser.com') {
@@ -230,6 +230,7 @@ try {
     relayEnvironment: metadata.relay?.environment,
     electronFuses: 'Verified',
     guestWheelListeners,
+    performanceBudget,
     peInventory,
     signatureStatus,
     fileCount: files.length,

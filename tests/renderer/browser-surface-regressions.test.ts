@@ -16,13 +16,17 @@ test('address draft survives blur and Escape explicitly restores the current URL
 test('address submissions keep the literal draft unless a suggestion was explicitly chosen', () => {
   assert.match(addressBarSource, /useState\(-1\)/)
   assert.match(addressBarSource, /selectedSuggestion >= 0 \? suggestions\[selectedSuggestion\] : undefined/)
-  assert.match(addressBarSource, /runtime\.navigateActive\(suggestion\?\.url \?\? value\)/)
+  assert.match(addressBarSource, /if \(suggestion\) chooseSuggestion\(suggestion\)\s+else runtime\.navigateActive\(value\)/)
   assert.doesNotMatch(addressBarSource, /onMouseEnter=\{\(\) => setSelectedSuggestion/)
 })
 
 test('full notes page owns a height-constrained vertical scroll container', () => {
   assert.match(notesSource, /data-testid="notes-page"/)
   assert.match(notesSource, /h-full min-h-0 overflow-y-auto overflow-x-hidden/)
+  // On wide layouts the list, editor and details scroll on their own instead of together.
+  assert.match(notesSource, /xl:overflow-y-hidden" data-testid="notes-page"/)
+  assert.match(notesSource, /xl:min-h-0 xl:flex-1 xl:overflow-y-auto[^"]*" data-testid="notes-list-scroller"/)
+  assert.match(notesSource, /xl:min-h-0 xl:overflow-y-auto[^"]*" data-testid="notes-details-panel"/)
 })
 
 test('screen-share chooser renders explicit source previews and keyboard focus', () => {

@@ -1,10 +1,13 @@
-import { AlertTriangle, CheckCircle2, Download, Info, LoaderCircle, MonitorUp, ShieldAlert, X } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Info, LoaderCircle, MonitorUp, ShieldAlert, X } from 'lucide-react'
+import { lazy, Suspense, useState } from 'react'
 import type { UiNotificationPayload, UiPromptPayload } from '../../../shared/types'
 import { formatBytes } from '../../lib/format'
 import { PresenceContext, useListPresence, usePresence, useRetained } from '../../lib/motion'
 import { useBrowserStore } from '../../store/browser-store'
 import { ModalShell } from './ModalShell'
 import { NotificationCard } from './NotificationCard'
+
+const ScreenSharePickerDialog = lazy(() => import('./ScreenSharePicker').then(({ ScreenSharePickerDialog }) => ({ default: ScreenSharePickerDialog })))
 
 type ToastItem = UiNotificationPayload & { createdAt: number }
 type DownloadItem = ReturnType<typeof useBrowserStore.getState>['downloads'][number]
@@ -14,18 +17,12 @@ const stackKey = (entry: StackItem): string => entry.type === 'download' ? `down
 // Warnings and errors (security, failed updates) show at once; only their exit animates.
 const appearsImmediately = (entry: StackItem): boolean => entry.type === 'toast' && (entry.toast.tone === 'error' || entry.toast.tone === 'warning')
 
+// The tone is carried by the icon alone; every notification shares one surface.
 function toneIcon(tone: UiNotificationPayload['tone']): JSX.Element {
-  if (tone === 'success') return <CheckCircle2 className="h-5 w-5 text-emerald-300" />
-  if (tone === 'warning') return <AlertTriangle className="h-5 w-5 text-amber-300" />
-  if (tone === 'error') return <ShieldAlert className="h-5 w-5 text-rose-300" />
-  return <Info className="h-5 w-5 text-sky-300" />
-}
-
-function toneStyles(tone: UiNotificationPayload['tone']): string {
-  if (tone === 'success') return 'vast-toast--success border-emerald-400/20 shadow-[0_24px_60px_rgba(16,185,129,0.12)]'
-  if (tone === 'warning') return 'vast-toast--warning border-amber-400/20 shadow-[0_24px_60px_rgba(245,158,11,0.14)]'
-  if (tone === 'error') return 'vast-toast--error border-rose-400/20 shadow-[0_24px_60px_rgba(244,63,94,0.16)]'
-  return 'vast-toast--info border-sky-400/20 shadow-[0_24px_60px_rgba(56,189,248,0.12)]'
+  if (tone === 'success') return <CheckCircle2 className="h-4 w-4 text-emerald-300" />
+  if (tone === 'warning') return <AlertTriangle className="h-4 w-4 text-amber-300" />
+  if (tone === 'error') return <ShieldAlert className="h-4 w-4 text-rose-300" />
+  return <Info className="h-4 w-4 text-vast-soft" />
 }
 
 function promptActionStyles(tone: NonNullable<UiPromptPayload['actions'][number]['tone']> | undefined): string {
@@ -46,8 +43,11 @@ export function NotificationsOverlay({
   // Subscribed here, not in App: download progress events would otherwise
   // re-render the whole browser chrome several times a second.
   const downloads = useBrowserStore((state) => state.downloads)
+  // Progress cards the user clicked away; the download keeps running in the Downloads panel.
+  const [hiddenDownloads, setHiddenDownloads] = useState<ReadonlySet<string>>(() => new Set())
+  const onHideDownload = (id: string): void => setHiddenDownloads((current) => new Set(current).add(id))
   const activeDownloads = downloads
-    .filter((item) => item.state === 'progressing')
+    .filter((item) => item.state === 'progressing' && !hiddenDownloads.has(item.id))
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, 4)
 
@@ -60,57 +60,57 @@ export function NotificationsOverlay({
   if (entries.length === 0) return null
 
   return (
-    <div className="vast-notification-stack pointer-events-none fixed right-5 top-5 z-65 flex flex-col gap-3" aria-live="polite">
+    <div className="vast-notification-stack pointer-events-none fixed right-5 top-5 z-65 flex flex-col gap-2" aria-live="polite">
       {entries.map(({ key, item: entry }) => {
         if (entry.type === 'toast') {
           const toast = entry.toast
           return (
-        <NotificationCard
-          key={key}
-          ref={ref(key)}
-          className={`vast-toast pointer-events-auto overflow-hidden border ${toneStyles(toast.tone)}`}
-        >
-          <div className="flex items-start gap-3">
-            <div className="vast-notification-icon mt-0.5 border border-white/10 bg-white/5">
-              {toneIcon(toast.tone)}
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <div className="text-sm font-semibold text-white">{toast.title}</div>
-                  <div className="vast-notification-message">{toast.message}</div>
+            <NotificationCard
+              key={key}
+              ref={ref(key)}
+              onClick={(event) => {
+                // A click anywhere on the card dismisses it, unless the user is selecting its text.
+                const selection = window.getSelection()
+                if (selection && !selection.isCollapsed && event.currentTarget.contains(selection.anchorNode)) return
+                if ((event.target as HTMLElement).closest('[data-notification-action]')) return
+                onDismiss(toast.id)
+              }}
+              className={`vast-toast vast-toast--${toast.tone} vast-float pointer-events-auto no-drag cursor-pointer overflow-hidden border border-white/10`}
+            >
+              <div className="flex items-start gap-2.5">
+                <div className="vast-notification-icon">{toneIcon(toast.tone)}</div>
+                <div className="min-w-0 flex-1">
+                  <div className="vast-notification-title">{toast.title}</div>
+                  {toast.message && <div className="vast-notification-message line-clamp-2">{toast.message}</div>}
+                  {toast.detail && (toast.tone === 'error' || toast.tone === 'warning') && (
+                    <div className="vast-notification-detail line-clamp-3">{toast.detail}</div>
+                  )}
                 </div>
+                {toast.actions && toast.actions.length > 0 && (
+                  <div className="flex shrink-0 items-center gap-1.5 self-center">
+                    {toast.actions.map((action) => (
+                      <button
+                        key={action.label}
+                        type="button"
+                        data-notification-action
+                        className="vast-button vast-button--selected vast-button--xs px-2.5 py-1 text-xs"
+                        onClick={() => { action.action(); onDismiss(toast.id) }}
+                      >
+                        {action.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <button
                   type="button"
                   aria-label="Dismiss notification"
-                  onClick={() => onDismiss(toast.id)}
-                  className="vast-icon-button vast-icon-button--quiet grid place-items-center h-8 w-8 shrink-0 rounded-control"
+                  onClick={(event) => { event.stopPropagation(); onDismiss(toast.id) }}
+                  className="vast-notification-close vast-icon-button vast-icon-button--quiet grid h-5 w-5 shrink-0 place-items-center rounded-control"
                 >
-                  <X className="h-4 w-4" />
+                  <X className="h-3 w-3" />
                 </button>
               </div>
-              {toast.detail && (
-                <div className="mt-3 max-h-36 overflow-auto whitespace-pre-wrap rounded-card border border-white/10 bg-black/20 px-3 py-2 text-xs leading-5 text-vast-soft">
-                  {toast.detail}
-                </div>
-              )}
-              {toast.actions && toast.actions.length > 0 && (
-                <div className="mt-3 flex flex-wrap gap-2">
-                  {toast.actions.map((action) => (
-                    <button
-                      key={action.label}
-                      type="button"
-                      className="vast-button vast-button--selected vast-button--xs px-3 py-1.5 text-xs"
-                      onClick={action.action}
-                    >
-                      {action.label}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        </NotificationCard>
+            </NotificationCard>
           )
         }
         const item = entry.download
@@ -119,37 +119,31 @@ export function NotificationsOverlay({
           <NotificationCard
             key={key}
             ref={ref(key)}
-            className="download-progress-toast vast-float pointer-events-auto overflow-hidden border border-white/10 shadow-[0_18px_48px_rgba(0,0,0,0.34)]"
+            onClick={() => onHideDownload(item.id)}
+            title={`${formatBytes(item.receivedBytes)}${item.totalBytes > 0 ? ` of ${formatBytes(item.totalBytes)}` : ' received'}`}
+            className="download-progress-toast vast-float pointer-events-auto no-drag cursor-pointer overflow-hidden border border-white/10"
           >
-            <div className="flex items-start gap-3">
-              <div className="vast-notification-icon mt-0.5 border border-white/10 bg-white/5 text-vast-soft">
-                <LoaderCircle className="h-5 w-5 animate-spin" />
+            <div className="flex items-center gap-2.5">
+              <div className="vast-notification-icon text-vast-soft">
+                <LoaderCircle className="h-4 w-4 animate-spin" />
               </div>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="text-sm font-semibold text-white">Downloading</div>
-                    <div className="vast-notification-message truncate">{item.filename}</div>
-                  </div>
-                  <div className="shrink-0 text-xs font-medium text-vast-soft">
-                    {progress !== undefined ? `${progress}%` : 'Active'}
-                  </div>
-                </div>
-                <div className="mt-2 text-xs text-white/45">
-                  {formatBytes(item.receivedBytes)}{item.totalBytes > 0 ? ` of ${formatBytes(item.totalBytes)}` : ' received'}
-                </div>
-                <div className="mt-3 h-1 overflow-hidden rounded-control bg-white/8">
-                  <div
-                    className="h-full origin-left rounded-control bg-white/[0.55] transition-transform duration-300 ease-out"
-                    style={{ transform: `scaleX(${(progress ?? 18) / 100})` }}
-                  />
-                </div>
+              <div className="min-w-0 flex-1 truncate text-[13px] leading-5">
+                <span className="font-semibold text-white">Downloading</span>
+                <span className="text-vast-soft"> {item.filename}</span>
               </div>
+              <div className="shrink-0 text-xs tabular-nums text-vast-soft">
+                {progress !== undefined ? `${progress}%` : formatBytes(item.receivedBytes)}
+              </div>
+            </div>
+            <div className="ml-[26px] mt-1.5 h-[3px] overflow-hidden rounded-control bg-white/8">
+              <div
+                className="h-full origin-left rounded-control bg-white/[0.55] transition-transform duration-300 ease-out"
+                style={{ transform: `scaleX(${(progress ?? 18) / 100})` }}
+              />
             </div>
           </NotificationCard>
         )
       })}
-
     </div>
   )
 }
@@ -159,7 +153,7 @@ export function ActionPromptModal({
   onResolve
 }: {
   prompt: UiPromptPayload | null
-  onResolve: (actionId: string) => void
+  onResolve: (actionId: string, value?: string) => void
 }): JSX.Element | null {
   // A resolved prompt animates out with its last content while the next
   // decision (or none) is already in effect.
@@ -168,37 +162,71 @@ export function ActionPromptModal({
   if (!presence.mounted || !shownPrompt) return null
   return (
     <PresenceContext.Provider value={presence}>
-      <ActionPromptDialog prompt={shownPrompt} onResolve={(actionId) => { if (prompt) onResolve(actionId) }} />
+      {shownPrompt.screenShare
+        ? <Suspense fallback={null}>
+            <ScreenSharePickerDialog key={shownPrompt.id} prompt={shownPrompt} onResolve={(actionId) => { if (prompt) onResolve(actionId) }} />
+          </Suspense>
+        : <ActionPromptDialog key={shownPrompt.id} prompt={shownPrompt} onResolve={(actionId, value) => { if (prompt) onResolve(actionId, value) }} />}
     </PresenceContext.Provider>
   )
 }
 
-function ActionPromptDialog({ prompt, onResolve }: { prompt: UiPromptPayload; onResolve: (actionId: string) => void }): JSX.Element {
+function ActionPromptDialog({ prompt, onResolve }: { prompt: UiPromptPayload; onResolve: (actionId: string, value?: string) => void }): JSX.Element {
   const closeAction = prompt.actions[prompt.actions.length - 1]?.id
+  const primaryAction = prompt.actions[0]?.id
+  const [inputValue, setInputValue] = useState(prompt.input?.defaultValue ?? '')
+  // Only warnings carry an icon, next to the title; a question needs none.
   const toneIconElement =
-    prompt.choices?.length
-      ? <MonitorUp className="h-5 w-5 text-vast-cyan" />
-      : prompt.tone === 'danger'
-      ? <ShieldAlert className="h-5 w-5 text-rose-300" />
+    prompt.tone === 'danger'
+      ? <ShieldAlert className="h-[18px] w-[18px] shrink-0 text-rose-300" aria-hidden="true" />
       : prompt.tone === 'warning'
-        ? <AlertTriangle className="h-5 w-5 text-amber-300" />
-        : <Download className="h-5 w-5 text-vast-cyan" />
+        ? <AlertTriangle className="h-[18px] w-[18px] shrink-0 text-amber-300" aria-hidden="true" />
+        : null
 
   return (
-    <ModalShell onClose={() => closeAction && onResolve(closeAction)} width={prompt.choices?.length ? 'max-w-4xl' : 'max-w-lg'}>
+    <ModalShell onClose={() => closeAction && onResolve(closeAction)} width={prompt.choices?.length && prompt.choiceStyle !== 'list' ? 'max-w-4xl' : 'max-w-lg'} overlayClassName="vast-action-prompt-overlay" topLayer>
       <div className="p-5">
-        <div className="flex items-start gap-4">
-          <div className="grid h-11 w-11 shrink-0 place-items-center rounded-card border border-white/10 bg-white/5">
-            {toneIconElement}
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="text-lg font-semibold text-white">{prompt.title}</div>
-            <div className="mt-2 text-sm leading-6 text-white/90">{prompt.message}</div>
-            {prompt.detail && <div className="mt-3 whitespace-pre-wrap text-sm leading-6 text-vast-soft">{prompt.detail}</div>}
-          </div>
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 text-lg font-semibold tracking-tight text-white">{toneIconElement}{prompt.title}</div>
+          <div className="mt-2 text-sm leading-6 text-white/90">{prompt.message}</div>
+          {prompt.detail && <div className="mt-2 whitespace-pre-wrap text-sm leading-6 text-vast-soft">{prompt.detail}</div>}
+          {prompt.input && (
+            <input
+              autoFocus
+              aria-label={prompt.input.label ?? prompt.title}
+              value={inputValue}
+              maxLength={prompt.input.maxLength}
+              onChange={(event) => setInputValue(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && primaryAction) {
+                  event.preventDefault()
+                  onResolve(primaryAction, inputValue)
+                }
+              }}
+              className="mt-4 h-11 w-full rounded-card border border-white/10 bg-black/25 px-4 text-sm font-medium text-white outline-hidden transition focus:border-vast-cyan/40 focus:bg-black/35"
+            />
+          )}
         </div>
 
-        {prompt.choices && prompt.choices.length > 0 && (
+        {prompt.choiceStyle === 'list' && prompt.choices && prompt.choices.length > 0 && (
+          <div role="listbox" aria-label={prompt.title} className="prompt-choice-list vast-menu-surface mt-4 max-h-[46vh] overflow-y-auto border border-white/10 bg-black/20" data-testid="prompt-choice-list">
+            {prompt.choices.map((choice) => (
+              <button
+                key={choice.id}
+                type="button"
+                role="option"
+                aria-selected={false}
+                onClick={() => onResolve(choice.id)}
+                className="vast-menu-row flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm text-white transition hover:bg-white/8 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-vast-cyan/70"
+              >
+                <span className="min-w-0 truncate font-medium">{choice.label}</span>
+                {choice.detail && <span className="shrink-0 truncate text-xs text-vast-soft">{choice.detail}</span>}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {prompt.choiceStyle !== 'list' && prompt.choices && prompt.choices.length > 0 && (
           <div className="mt-5 grid max-h-[52vh] grid-cols-1 gap-3 overflow-y-auto pr-1 sm:grid-cols-2 lg:grid-cols-3" data-testid="prompt-choice-grid">
             {prompt.choices.map((choice) => (
               <div key={choice.id} className="overflow-hidden rounded-card border border-white/10 bg-black/25 transition hover:border-vast-cyan/35 hover:bg-white/4.5">
@@ -239,7 +267,7 @@ function ActionPromptDialog({ prompt, onResolve }: { prompt: UiPromptPayload; on
             <button
               key={action.id}
               type="button"
-              onClick={() => onResolve(action.id)}
+              onClick={() => onResolve(action.id, prompt.input && action.id === primaryAction ? inputValue : undefined)}
               className={promptActionStyles(action.tone)}
             >
               {action.label}

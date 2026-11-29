@@ -48,3 +48,10 @@ test('webviews use an opaque normal browser canvas instead of Vast theme transpa
   assert.match(webviewSurfaceSource, /webpreferences="transparent=no"/)
   assert.match(sessionSource, /webPreferences\.transparent = false/)
 })
+
+test('the loading cover uses the Vast theme canvas without intercepting input', () => {
+  const cover = cssBlock('.browser-webview-frame[data-awaiting-page-paint]::after')
+  assert.match(cover, /background:\s*var\(--vast-color-bg-canvas\)/)
+  assert.match(cover, /pointer-events:\s*none/)
+  assert.match(webviewSurfaceSource, /data-awaiting-page-paint=\{awaitingPagePaint \|\| undefined\}/)
+})

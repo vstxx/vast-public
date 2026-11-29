@@ -6,7 +6,7 @@ on:
       expected_version:
         description: Exact package version authorized for this release
         required: true
-        default: 0.6.0
+        default: 1.1.0
         type: string
       publish:
         description: Publish the verified candidate (false only builds and verifies)
@@ -24,12 +24,12 @@ on:
       previous_version:
         description: Previously published Vast version (for upgrade gate)
         required: true
-        default: 0.5.5
+        default: 0.6.0
         type: string
       previous_release_base_url:
         description: HTTPS production asset base URL for the previous signed release
         required: true
-        default: https://github.com/vstxx/vast-public/releases/download/v0.5.5
+        default: https://github.com/vstxx/vast-public/releases/download/v0.6.0
         type: string
       bootstrap_first_beta:
         description: One-time beta.1 bootstrap; allowed only while the release repository has no published releases
@@ -51,6 +51,9 @@ jobs:
     timeout-minutes: 240
     environment: public-release
     env:
+      # CI desktops are disposable: test windows stay on screen there, as
+      # off-screen test windows made the e2e suites time out on hosted runners.
+      VAST_TEST_WINDOW_MODE: foreground
       VAST_RELEASE_CHANNEL: ${{ inputs.channel }}
       VAST_EXPECTED_VERSION: ${{ inputs.expected_version }}
       VAST_BOOTSTRAP_FIRST_BETA: ${{ inputs.bootstrap_first_beta }}
@@ -61,7 +64,6 @@ jobs:
       VAST_PREVIOUS_SIGNATURE_POLICY: unsigned
       VAST_CURRENT_SIGNATURE_POLICY: signed
       VAST_UPDATE_ENABLED: '1'
-      VAST_OBFUSCATE: '1'
       VAST_RELAY_ENABLED: '1'
       VAST_RELAY_ENVIRONMENT: production
       VAST_EXPECTED_SIGNER_SUBJECT: VastProductions

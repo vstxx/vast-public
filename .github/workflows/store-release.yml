@@ -6,17 +6,17 @@ on:
       expected_version:
         description: Exact package version authorized for this candidate
         required: true
-        default: 0.6.0
+        default: 1.1.0
         type: string
       store_package_version:
         description: Store identity version; must exceed every version consumed by Partner Center
         required: true
-        default: 1.2.13.0
+        default: 1.2.14.0
         type: string
       previous_store_package_version:
         description: Previous Store candidate version; confirm Partner Center history separately
         required: true
-        default: 1.2.12.0
+        default: 1.2.13.0
         type: string
       channel:
         description: Public release channel
@@ -44,7 +44,6 @@ jobs:
       VAST_DISTRIBUTION_CHANNEL: microsoft-store
       VAST_PRIVATE_BUILD: '0'
       VAST_UPDATE_ENABLED: '0'
-      VAST_OBFUSCATE: '1'
       VAST_RELEASE_REPO: vstxx/vast-public
       VAST_RELAY_ENABLED: '1'
       VAST_RELAY_ENVIRONMENT: production

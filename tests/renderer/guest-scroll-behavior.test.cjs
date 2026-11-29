@@ -39,9 +39,11 @@ function guestHarness() {
     location: { href: 'https://example.test/', protocol: 'https:' },
     process: { isMainFrame: false },
     require(id) {
-      if (id === 'electron/renderer') return { ipcRenderer: { sendSync: () => null, sendToHost: (...args) => messages.push(args) } }
+      if (id === 'electron/renderer') return { ipcRenderer: { sendSync: () => null, sendToHost: (...args) => messages.push(args), on() {} } }
       if (id === '../shared/spoofing') return {}
       if (id === '../shared/permission-prompt-state') return {}
+      if (id === './password-forms') return { installPasswordForms() {} }
+      if (id === '../shared/capture-tracker') return { CAPTURE_STOP_EVENT: 'vast-capture-stop', allCaptureStateEventNames: () => [], installCaptureTracker() {}, parseCaptureStateEvent: () => undefined }
       if (id === '../shared/guest-document-start') return { GUEST_DOCUMENT_START_CHANNEL: 'vast:guest:document-start' }
       throw new Error(`Unexpected import ${id}`)
     }
