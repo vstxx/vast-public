@@ -25,6 +25,11 @@ test('packaged guest preload accepts a passive wheel listener', () => {
   assert.equal(assertPassiveGuestWheelListeners('document.addEventListener("wheel", () => {}, { capture: true, passive: true })'), 1)
 })
 
+test('packaged guest preload may subscribe to host messages while it starts', () => {
+  const source = 'const { ipcRenderer } = require("electron/renderer"); ipcRenderer.on("vast:permission-state", () => {}); ipcRenderer.send("ready"); document.addEventListener("wheel", () => {}, { passive: true })'
+  assert.equal(assertPassiveGuestWheelListeners(source), 1)
+})
+
 test('packaged guest preload rejects a blocking wheel listener', () => {
   assert.throws(() => assertPassiveGuestWheelListeners('document.addEventListener("wheel", () => {}, { capture: true, passive: false })'), /passive/i)
 })

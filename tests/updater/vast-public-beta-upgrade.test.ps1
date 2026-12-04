@@ -32,16 +32,7 @@ if (-not (Get-Command -Name Get-AuthenticodeSignature -CommandType Cmdlet -Error
 
 function Assert-True([bool] $Condition, [string] $Message) { if (-not $Condition) { throw "Assertion failed: $Message" } }
 function Assert-Equal([object] $Expected, [object] $Actual, [string] $Message) { if ($Expected -ne $Actual) { throw "Assertion failed: $Message. Expected '$Expected', got '$Actual'." } }
-function Get-Sha256([string] $Path) {
-  $stream = [System.IO.File]::OpenRead($Path)
-  $sha256 = [System.Security.Cryptography.SHA256]::Create()
-  try {
-    return ([System.BitConverter]::ToString($sha256.ComputeHash($stream))).Replace('-', '').ToLowerInvariant()
-  } finally {
-    $sha256.Dispose()
-    $stream.Dispose()
-  }
-}
+. (Join-Path $PSScriptRoot 'file-sha256.ps1')
 function Get-ProductionFile([string] $Url, [string] $Path) {
   $curl = Get-Command 'curl.exe' -ErrorAction Stop
   $download = Start-Process -FilePath $curl.Source -ArgumentList @(

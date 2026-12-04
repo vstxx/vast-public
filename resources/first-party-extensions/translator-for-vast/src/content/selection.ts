@@ -19,6 +19,8 @@ const STYLE = `
 .box.open{opacity:1;transform:none}
 header{display:flex;align-items:center;gap:8px;padding:8px 8px 8px 12px;border-bottom:1px solid rgba(255,255,255,.08)}
 .title{font-weight:600;font-size:12px;color:#b4bbc8;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.languages{display:flex;align-items:center;gap:8px;padding:8px 12px 0}
+.languages select{min-width:0;flex:1}
 select,button{font:inherit;font-size:12px;color:inherit;background:rgba(255,255,255,.055);border:1px solid rgba(255,255,255,.1);border-radius:8px;height:28px;padding:0 8px;cursor:pointer}
 select{max-width:150px}
 select option{background:#151517;color:#f5f7fb}
@@ -70,6 +72,7 @@ export class SelectionPopup {
   private body: HTMLElement | null = null
   private footer: HTMLElement | null = null
   private select: HTMLSelectElement | null = null
+  private sourceSelect: HTMLSelectElement | null = null
   private anchor: Anchor | null = null
   private token = 0
   private frame = 0
@@ -91,13 +94,13 @@ export class SelectionPopup {
     if (this.host && !event.composedPath().includes(this.host)) this.close()
   }
 
-  async show(commandText: string, target: string, targets: string[]): Promise<void> {
+  async show(commandText: string, target: string, sources: string[], targets: string[]): Promise<void> {
     const selection = getSelection()
     const live = selection && selection.rangeCount > 0 ? selection.toString() : ''
     // The page's own selection keeps line breaks; the menu's copy is the fallback (another frame).
     let text = (live.trim() ? live : commandText).trim()
     const range = selection && selection.rangeCount > 0 && live.trim() ? selection.getRangeAt(0).cloneRange() : null
-    this.open({ range, fallback: new DOMRect(innerWidth / 2 - 180, 24, 0, 0) }, targets, target)
+    this.open({ range, fallback: new DOMRect(innerWidth / 2 - 180, 24, 0, 0) }, targets, target, sources)
     if (!text) {
       this.message(t('selectionNothing'), 'muted')
       return
@@ -107,18 +110,24 @@ export class SelectionPopup {
       text = text.slice(0, LIMITS.selectionChars)
       truncated = true
     }
-    await this.translate(text, target, truncated)
+    this.lastText = text
+    this.truncated = truncated
+    await this.translateSelection()
   }
 
-  private async translate(text: string, target: string, truncated: boolean): Promise<void> {
+  private async translateSelection(): Promise<void> {
+    const text = this.lastText
+    const target = this.select?.value
+    const sourceOverride = this.sourceSelect?.value
+    if (!text || !target) return
     const token = ++this.token
-    this.lastText = text
     this.message(t('selectionTranslating'), 'muted', true)
     this.setFooter([])
     try {
-      const detected = await send<{ language: string | null }>({ type: 'content:detect', sample: text.slice(0, LIMITS.sampleChars), declared: document.documentElement.getAttribute('lang') })
+      const source = sourceOverride || (await send<{ language: string | null }>({
+        type: 'content:detect', sample: text.slice(0, LIMITS.sampleChars), declared: document.documentElement.getAttribute('lang')
+      })).language
       if (token !== this.token) return
-      const source = detected.language
       if (!source) {
         this.message(t('unknownLanguage'), 'muted')
         return
@@ -134,7 +143,7 @@ export class SelectionPopup {
         return
       }
       if (!route.installed) {
-        this.offerDownload(text, source, target, route, truncated)
+        this.offerDownload(route, () => this.translateSelection())
         return
       }
       const paragraphs = text.split(/\n{2,}/).map((part) => part.trim()).filter(Boolean).slice(0, LIMITS.fragments)
@@ -144,55 +153,85 @@ export class SelectionPopup {
       this.message(result, 'result')
       const language = languageName(source, uiLanguage())
       const notes = [`${language} → ${languageName(target, uiLanguage())}`]
-      if (truncated) notes.push(t('selectionTruncated', { count: LIMITS.selectionChars }))
+      if (this.truncated) notes.push(t('selectionTruncated', { count: LIMITS.selectionChars }))
       this.setFooter([this.note(notes.join(' · ')), this.button(t('copy'), () => void this.copy(result))])
     } catch (error) {
-      if (token === this.token) this.message(t('errorGeneric', { error: errorMessage(error) }), 'error')
+      if (token === this.token) {
+        this.message(t('errorGeneric', { error: errorMessage(error) }), 'error')
+        this.setFooter([this.button(t('retry'), () => void this.translateSelection())])
+      }
     }
   }
 
   // The page menu asked for a translation whose model is missing: offer it here, then translate.
   async offerPage(source: string, target: string, targets: string[], translatePage: () => Promise<unknown>): Promise<void> {
     this.open({ range: null, fallback: new DOMRect(innerWidth - 376, 16, 0, 0) }, targets, target)
-    if (this.select) this.select.disabled = true
     const token = ++this.token
-    const route = await send<RouteStatus>({ type: 'content:route', source, target }).catch(() => null)
-    if (token !== this.token || !route) return
-    const names = { source: languageName(source, uiLanguage()), target: languageName(target, uiLanguage()) }
-    this.message(`${t('downloadNeeded', names)}${route.pivot ? `\n${t('downloadPivot')}` : ''}`, 'muted')
-    this.setFooter([this.note(''), this.button(t('downloadAction', { size: formatBytes(route.downloadBytes) }), async () => {
-      const current = ++this.token
-      this.message(t('downloading', { loaded: '…', total: formatBytes(route.downloadBytes) }), 'muted', true)
-      this.setFooter([])
-      try {
-        await send({ type: 'content:download', source, target })
-        if (current !== this.token) return
-        this.close()
-        await translatePage()
-      } catch (error) {
-        if (current === this.token) this.message(t('downloadFailed', { error: errorMessage(error) }), 'error')
+    const resume = () => {
+      this.close()
+      return translatePage()
+    }
+    this.message(t('selectionTranslating'), 'muted', true)
+    try {
+      const route = await send<RouteStatus>({ type: 'content:route', source, target })
+      if (token !== this.token) return
+      if (!route.available) {
+        this.message(t('noRoute', { source: languageName(source, uiLanguage()), target: languageName(target, uiLanguage()) }), 'muted')
+      } else if (route.installed) {
+        await resume()
+      } else {
+        this.offerDownload(route, resume)
       }
-    }, true)])
+    } catch (error) {
+      if (token !== this.token) return
+      this.message(t('errorGeneric', { error: errorMessage(error) }), 'error')
+      this.setFooter([this.button(t('retry'), () => void this.offerPage(source, target, targets, translatePage))])
+    }
   }
 
-  private offerDownload(text: string, source: string, target: string, route: RouteStatus, truncated: boolean): void {
+  private offerDownload(route: RouteStatus, resume: () => Promise<unknown>): void {
+    const { source, target } = route
     const names = { source: languageName(source, uiLanguage()), target: languageName(target, uiLanguage()) }
     this.message(`${t('downloadNeeded', names)}${route.pivot ? `\n${t('downloadPivot')}` : ''}`, 'muted')
     const download = this.button(t('downloadAction', { size: formatBytes(route.downloadBytes) }), async () => {
       const token = ++this.token
+      const setBusy = (busy: boolean) => {
+        if (this.select) this.select.disabled = busy
+        if (this.sourceSelect) this.sourceSelect.disabled = busy
+      }
+      setBusy(true)
       this.message(t('downloading', { loaded: '…', total: formatBytes(route.downloadBytes) }), 'muted', true)
-      this.setFooter([])
+      const cancel = this.button(t('cancel'), async () => {
+        cancel.disabled = true
+        try {
+          const result = await send<{ cancelled: boolean }>({ type: 'content:cancel-route-download', source, target })
+          if (token === this.token && !result.cancelled) cancel.disabled = false
+        } catch (error) {
+          if (token !== this.token) return
+          cancel.disabled = false
+          this.message(t('errorGeneric', { error: errorMessage(error) }), 'error', true)
+        }
+      })
+      this.setFooter([cancel])
       try {
         await send({ type: 'content:download', source, target })
-        if (token === this.token) await this.translate(text, target, truncated)
+        if (token === this.token) {
+          setBusy(false)
+          await resume()
+        }
       } catch (error) {
-        if (token === this.token) this.message(t('downloadFailed', { error: errorMessage(error) }), 'error')
+        if (token !== this.token) return
+        setBusy(false)
+        const cancelled = (error as { code?: string }).code === 'cancelled'
+        this.message(cancelled ? t('downloadCancelled') : t('downloadFailed', { error: errorMessage(error) }), cancelled ? 'muted' : 'error')
+        download.textContent = t('retry')
+        this.setFooter([download])
       }
     }, true)
     this.setFooter([this.note(''), download])
   }
 
-  private open(anchor: Anchor, targets: string[], target: string): void {
+  private open(anchor: Anchor, targets: string[], target: string, sources?: string[]): void {
     this.close()
     this.anchor = anchor
     this.returnFocus = document.activeElement
@@ -215,35 +254,34 @@ export class SelectionPopup {
     const title = document.createElement('span')
     title.className = 'title'
     title.textContent = t('appName')
-    const select = document.createElement('select')
-    select.setAttribute('aria-label', t('to'))
-    for (const code of sortByName(targets, uiLanguage())) {
-      const option = document.createElement('option')
-      option.value = code
-      option.textContent = languageName(code, uiLanguage())
-      option.selected = code === target
-      select.append(option)
+    const languages = document.createElement('div')
+    languages.className = 'languages'
+    const select = sources ? this.languageSelect(t('to'), targets, target) : null
+    const sourceSelect = sources ? this.languageSelect(t('from'), sources, '') : null
+    if (sourceSelect && select) {
+      sourceSelect.prepend(new Option(t('detectAutomatically'), '', true, true))
+      const arrow = document.createElement('span')
+      arrow.textContent = '→'
+      arrow.setAttribute('aria-hidden', 'true')
+      languages.append(sourceSelect, arrow, select)
     }
-    select.addEventListener('change', (event) => {
-      if (!event.isTrusted) return
-      const text = this.lastText
-      if (text) void this.translate(text, select.value, false)
-    })
     const close = document.createElement('button')
     close.className = 'close'
     close.type = 'button'
     close.setAttribute('aria-label', t('close'))
     close.innerHTML = CLOSE_ICON
     close.addEventListener('click', (event) => { if (event.isTrusted) this.close() })
-    header.append(title, select, close)
+    header.append(title, close)
     const body = document.createElement('div')
     body.className = 'body muted'
     body.setAttribute('aria-live', 'polite')
     const footer = document.createElement('footer')
-    box.append(header, body, footer)
+    box.append(header)
+    if (sources) box.append(languages)
+    box.append(body, footer)
     root.append(box)
     document.documentElement.append(host)
-    Object.assign(this, { host, box, body, footer, select })
+    Object.assign(this, { host, box, body, footer, select, sourceSelect })
     this.place()
     requestAnimationFrame(() => box.classList.add('open'))
     box.focus({ preventScroll: true })
@@ -254,6 +292,17 @@ export class SelectionPopup {
   }
 
   private lastText = ''
+  private truncated = false
+
+  private languageSelect(label: string, codes: string[], selected: string): HTMLSelectElement {
+    const select = document.createElement('select')
+    select.setAttribute('aria-label', label)
+    for (const code of sortByName(codes, uiLanguage())) {
+      select.append(new Option(languageName(code, uiLanguage()), code, false, code === selected))
+    }
+    select.addEventListener('change', (event) => { if (event.isTrusted) void this.translateSelection() })
+    return select
+  }
 
   private message(text: string, kind: 'muted' | 'error' | 'result', progress = false): void {
     if (!this.body) return
@@ -334,7 +383,7 @@ export class SelectionPopup {
     removeEventListener('scroll', this.onScroll, { capture: true })
     removeEventListener('resize', this.onScroll)
     this.host?.remove()
-    this.host = this.box = this.body = this.footer = this.select = null
+    this.host = this.box = this.body = this.footer = this.select = this.sourceSelect = null
     this.anchor = null
     if (this.returnFocus instanceof HTMLElement && this.returnFocus.isConnected) this.returnFocus.focus({ preventScroll: true })
     this.returnFocus = null

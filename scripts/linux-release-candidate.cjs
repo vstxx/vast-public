@@ -16,7 +16,7 @@ const channel = process.env.VAST_RELEASE_CHANNEL
 const sourceCommit = String(process.env.VAST_RELEASE_COMMIT || process.env.GITHUB_SHA || '').toLowerCase()
 const repository = process.env.GITHUB_REPOSITORY
 const token = process.env.CANDIDATE_TOKEN
-const files = [`Vast-${version}-x86_64.AppImage`, 'latest-linux.yml', 'SHA256SUMS-linux.txt']
+const files = require('./release-files.cjs').linuxReleaseFiles(version)
 const tag = `candidate-linux-v${version}-${channel}-${sourceCommit}`
 const sha256 = (file) => createHash('sha256').update(fs.readFileSync(file)).digest('hex')
 
@@ -80,9 +80,26 @@ async function attach() {
     const [hash, name] = line.trim().split(/\s+\*?/)
     if (record.files[name] !== hash) throw new Error(`SHA256SUMS-linux.txt disagrees for ${name}`)
   }
-  const result = spawnSync('gh', ['release', 'upload', `v${version}`, ...files.map((name) => path.join(directory, name)), '--repo', 'vstxx/vast-public'], { stdio: 'inherit' })
-  if (result.status !== 0) throw new Error('Could not attach the Linux AppImage to the public draft release')
-  console.log(`Attached ${files.join(', ')}`)
+  const repo = 'vstxx/vast-public'
+  const publicTag = `v${version}`
+  const query = spawnSync('gh', ['release', 'view', publicTag, '--repo', repo, '--json', 'assets,isDraft'], { encoding: 'utf8', windowsHide: true })
+  if (query.error || query.status !== 0) throw new Error(`Could not inspect release ${publicTag}: ${query.stderr || query.error?.message}`)
+  const target = JSON.parse(query.stdout)
+  const missing = []
+  for (const name of files) {
+    const existing = target.assets.find(asset => asset.name === name)
+    if (!existing) {
+      if (!target.isDraft) throw new Error(`Published release is missing ${name}`)
+      missing.push(path.join(directory, name))
+    } else if (existing.digest !== `sha256:${record.files[name]}`) {
+      throw new Error(`Existing ${name} differs from the verified Linux candidate`)
+    }
+  }
+  if (missing.length) {
+    const result = spawnSync('gh', ['release', 'upload', publicTag, ...missing, '--repo', repo], { stdio: 'inherit', windowsHide: true })
+    if (result.error || result.status !== 0) throw new Error('Could not attach the Linux AppImage to the public draft release')
+  }
+  console.log(`Linux assets ready: ${files.join(', ')}`)
 }
 
 async function cleanup() {

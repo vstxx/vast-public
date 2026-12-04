@@ -29,10 +29,10 @@ function load(file: string): any {
   return exports
 }
 const { PasswordStore, encryptionStatus } = load(join(root, 'src/main/passwords/password-store.ts')) as {
-  PasswordStore: new (crypto: PasswordCrypto, path: string, domain: (host: string) => string, now?: () => number) => PasswordStoreType
+  PasswordStore: new (crypto: PasswordCrypto, path: string, now?: () => number) => PasswordStoreType
   encryptionStatus: (crypto: PasswordCrypto) => { available: boolean }
 }
-const { matchOrigins, signonOrigin } = load(join(root, 'src/main/passwords/password-origin.ts'))
+const { signonOrigin } = load(join(root, 'src/main/passwords/password-origin.ts'))
 
 // Values from the loaded module come from another realm; compare plain copies.
 const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
@@ -48,118 +48,89 @@ const fakeCrypto = (backend?: string, available = true): PasswordCrypto => ({
   }
 })
 
-// "Last two labels" is enough for these test hosts.
-const domainOf = (host: string): string => host.split('.').slice(-2).join('.')
-
 function store(crypto = fakeCrypto()): { store: PasswordStoreType; file: string } {
   const dir = mkdtempSync(join(tmpdir(), 'vast-passwords-test-'))
   const file = join(dir, 'passwords.json')
   let time = 1_000
-  return { store: new PasswordStore(crypto, file, domainOf, () => (time += 10)), file }
+  return { store: new PasswordStore(crypto, file, () => (time += 10)), file }
 }
 
-test('saved usernames, passwords and notes are encrypted on disk', async () => {
+const enc = (value: string): string => fakeCrypto().encrypt(value)
+
+/** passwords.json as Vast 1.1.0 left it: a website login, a site sign-in and a "Never" site. */
+function legacyFile(file: string): void {
+  writeFileSync(file, JSON.stringify({
+    schemaVersion: 1,
+    items: [
+      { id: 'form-1', origin: 'https://shop.example', kind: 'form', username: enc('alice@example.com'), password: enc('Shop-Pass-1'), note: enc('main account'), createdAt: 1, updatedAt: 1, timesUsed: 3 },
+      { id: 'auth-1', origin: 'https://intranet.example', kind: 'http-auth', realm: 'Staff', username: enc('alice'), password: enc('staff-secret'), createdAt: 1, updatedAt: 1, timesUsed: 1 }
+    ],
+    neverSaved: ['https://news.example']
+  }))
+}
+
+test('a site sign-in is encrypted on disk and found only for its origin and realm', async () => {
   const { store: passwords, file } = store()
-  await passwords.save({ origin: 'https://example.com/login', username: 'alice@example.com', password: 'Tr0ub4dor&3', note: 'work account' })
+  assert.equal(await passwords.remember({ origin: 'https://intranet.example.com/private/', realm: 'Staff', username: 'alice', password: 'Tr0ub4dor&3' }), 'saved')
   const raw = readFileSync(file, 'utf8')
-  for (const secret of ['alice@example.com', 'Tr0ub4dor&3', 'work account']) assert.ok(!raw.includes(secret), `${secret} stored in clear`)
-  assert.ok(raw.includes('https://example.com'), 'the origin stays readable for matching')
+  for (const secret of ['alice', 'Tr0ub4dor&3']) assert.ok(!raw.includes(secret), `${secret} stored in clear`)
+  assert.ok(raw.includes('https://intranet.example.com'), 'the origin stays readable for matching')
+  assert.equal((await passwords.find('https://intranet.example.com', 'Staff'))?.password, 'Tr0ub4dor&3')
+  assert.equal(await passwords.find('https://intranet.example.com', 'Admin'), undefined, 'another realm')
+  assert.equal(await passwords.find('https://intranet.example.com', undefined), undefined, 'no realm is its own realm')
+  assert.equal(await passwords.find('http://intranet.example.com', 'Staff'), undefined, 'https sign-ins never go to http')
+  assert.equal(await passwords.find('https://www.example.com', 'Staff'), undefined, 'never on another host')
   const [item] = await passwords.list()
-  assert.equal(item.origin, 'https://example.com')
-  assert.equal(item.username, 'alice@example.com')
-  assert.equal(item.note, 'work account')
-  assert.equal(await passwords.password(item.id), 'Tr0ub4dor&3')
+  assert.deepEqual(plain({ origin: item.origin, realm: item.realm, username: item.username }), { origin: 'https://intranet.example.com', realm: 'Staff', username: 'alice' })
+  assert.equal('password' in item, false, 'the list never carries passwords')
 })
 
-test('a login is saved once, updated when the password changes and left alone when unchanged', async () => {
+test('a site and realm keep one sign-in: unchanged is left alone, a new one replaces it', async () => {
   const { store: passwords } = store()
-  assert.equal((await passwords.save({ origin: 'https://example.com', username: 'alice', password: 'one-password' })).action, 'saved')
-  assert.equal((await passwords.plan({ origin: 'https://example.com', username: 'ALICE ', password: 'one-password' })).action, 'unchanged')
-  const updated = await passwords.save({ origin: 'https://example.com', username: 'alice', password: 'two-password' })
-  assert.equal(updated.action, 'updated')
-  assert.equal((await passwords.list()).length, 1)
-  assert.equal(await passwords.password((await passwords.list())[0].id), 'two-password')
-  assert.equal((await passwords.save({ origin: 'https://example.com', username: 'bob', password: 'bob-password' })).action, 'saved')
+  await passwords.remember({ origin: 'https://intranet.example', realm: 'Staff', username: 'alice', password: 'one' })
+  assert.equal(await passwords.remember({ origin: 'https://intranet.example', realm: 'Staff', username: 'alice', password: 'one' }), 'unchanged')
+  assert.equal(await passwords.remember({ origin: 'https://intranet.example', realm: 'Staff', username: 'bob', password: 'two' }), 'updated')
+  const items = await passwords.list()
+  assert.equal(items.length, 1)
+  assert.equal(items[0].username, 'bob')
+  assert.equal((await passwords.find('https://intranet.example', 'Staff'))?.password, 'two')
+  assert.equal(await passwords.remember({ origin: 'https://intranet.example', realm: 'Admin', username: 'root', password: 'three' }), 'saved')
   assert.equal((await passwords.list()).length, 2)
-})
-
-test('an empty username is not merged into an existing account', async () => {
-  const { store: passwords } = store()
-  await passwords.save({ origin: 'https://example.com', username: 'alice', password: 'secret-1' })
-  assert.equal((await passwords.plan({ origin: 'https://example.com', username: '', password: 'other' })).action, 'ignored')
-})
-
-test('logins are offered on their site, as related logins on other subdomains, never from https on http', async () => {
-  const { store: passwords } = store()
-  await passwords.save({ origin: 'https://accounts.example.com', username: 'alice', password: 'secret-1' })
-  await passwords.save({ origin: 'http://old.example.com', username: 'legacy', password: 'secret-2' })
-  const exact = await passwords.matching('https://accounts.example.com/signin?next=/')
-  assert.deepEqual(plain(exact.map((match) => [match.username, match.match])), [['alice', 'exact']])
-  const related = await passwords.matching('https://www.example.com/login')
-  assert.deepEqual(plain(related.map((match) => [match.username, match.match])), [['alice', 'related']])
-  assert.ok(!(await passwords.matching('http://accounts.example.com/')).some((match) => match.username === 'alice'), 'https logins are not offered on http')
-  assert.deepEqual(plain((await passwords.matching('https://old.example.com/')).map((match) => [match.username, match.match])), [['legacy', 'exact'], ['alice', 'related']], 'http logins follow the site to https; exact matches come first')
-  assert.deepEqual(plain(await passwords.matching('https://example.org/')), [])
-})
-
-test('HTTP sign-in logins match only their origin and realm', async () => {
-  const { store: passwords } = store()
-  await passwords.save({ origin: 'https://intranet.example.com', kind: 'http-auth', realm: 'Staff', username: 'alice', password: 'secret' })
-  assert.equal((await passwords.matching('https://intranet.example.com', 'http-auth', 'Staff')).length, 1)
-  assert.equal((await passwords.matching('https://intranet.example.com', 'http-auth', 'Admin')).length, 0)
-  assert.equal((await passwords.matching('https://intranet.example.com')).length, 0, 'not offered in page forms')
-})
-
-test('editing a saved login cannot move it to another site', async () => {
-  const { store: passwords } = store()
-  const saved = await passwords.save({ origin: 'https://bank.example', username: 'alice', password: 'secret-1' })
-  assert.equal(saved.action, 'saved')
-  const id = (await passwords.list())[0].id
-  const edited = await passwords.update(id, { username: 'alice2', password: 'secret-2', note: 'n', ...({ origin: 'https://attacker.example' } as object) })
-  assert.equal(edited.origin, 'https://bank.example')
-  assert.equal(edited.username, 'alice2')
-  assert.equal(await passwords.password(id), 'secret-2')
-  await passwords.save({ origin: 'https://bank.example', username: 'bob', password: 'secret-3' })
-  await assert.rejects(passwords.update(id, { username: 'BOB' }), /already saved/)
 })
 
 test('only http and https sites can be saved', async () => {
   const { store: passwords } = store()
-  for (const origin of ['file:///C:/login.html', 'vast://passwords', 'javascript:alert(1)', 'not a url']) {
-    await assert.rejects(passwords.save({ origin, username: 'a', password: 'b' }))
+  for (const origin of ['file:///C:/login.html', 'vast://settings', 'javascript:alert(1)', 'not a url']) {
+    await assert.rejects(passwords.remember({ origin, username: 'a', password: 'b' }))
   }
+  await assert.rejects(passwords.remember({ origin: 'https://example.com', username: 'a', password: '' }), /empty/)
   assert.equal(signonOrigin('https://Example.COM:443/x'), 'https://example.com')
   assert.equal(signonOrigin('http://example.com:8080/x'), 'http://example.com:8080')
 })
 
-test('never-saved sites, import and export', async () => {
-  const { store: passwords } = store()
-  await passwords.setNeverSaved('https://news.example.com/login', true)
-  assert.equal(await passwords.isNeverSaved('https://news.example.com'), true)
-  const result = await passwords.importLogins([
-    { url: 'https://a.example.com/login', username: 'one', password: 'p1' },
-    { url: 'https://a.example.com/', username: 'one', password: 'p1' },
-    { url: 'notes://x', username: 'x', password: 'y' },
-    { url: 'https://b.example.com', username: 'two', password: '' }
-  ])
-  assert.deepEqual(plain(result), { added: 1, updated: 0, unchanged: 1, skipped: 2 })
-  const exported = await passwords.exportLogins()
-  assert.deepEqual(plain(exported.map((item) => [item.url, item.username, item.password])), [['https://a.example.com', 'one', 'p1']])
-  // Saving a login for a never-saved site by hand removes it from that list.
-  await passwords.save({ origin: 'https://news.example.com', username: 'me', password: 'x' })
-  assert.equal(await passwords.isNeverSaved('https://news.example.com'), false)
-})
+test('website passwords left by Vast 1.1.0 are never listed, found or touched, only exported or deleted', async () => {
+  const { store: passwords, file } = store()
+  legacyFile(file)
+  assert.deepEqual(plain((await passwords.list()).map((item) => item.id)), ['auth-1'])
+  assert.equal(await passwords.legacyCount(), 1)
+  assert.equal(await passwords.find('https://shop.example', undefined), undefined, 'a website login never fills the sign-in dialog')
+  assert.equal(await passwords.entry('form-1'), undefined)
+  assert.equal(await passwords.remove('form-1'), false, 'deleting a site sign-in cannot delete a website password')
 
-test('checkup finds weak and reused passwords', async () => {
-  const { store: passwords } = store()
-  await passwords.save({ origin: 'https://a.example', username: 'u', password: 'password1' })
-  await passwords.save({ origin: 'https://b.example', username: 'u', password: 'Same-Strong-Pass-42' })
-  await passwords.save({ origin: 'https://c.example', username: 'u', password: 'Same-Strong-Pass-42' })
-  const items = await passwords.list()
-  const idFor = (origin: string): string => items.find((item) => item.origin === origin)!.id
-  const insights = await passwords.insights()
-  assert.deepEqual(plain(insights.weak), [idFor('https://a.example')])
-  assert.deepEqual(plain([...insights.reused].sort()), [idFor('https://b.example'), idFor('https://c.example')].sort())
+  // Saving a site sign-in rewrites the file without losing them.
+  await passwords.remember({ origin: 'https://other.example', username: 'me', password: 'x' })
+  const rewritten = JSON.parse(readFileSync(file, 'utf8'))
+  assert.ok(rewritten.items.some((item: { id: string; password: string }) => item.id === 'form-1' && item.password === enc('Shop-Pass-1')), 'the website password is kept byte for byte')
+  assert.deepEqual(rewritten.neverSaved, ['https://news.example'], 'a downgrade to 1.1.0 still finds its list')
+
+  assert.deepEqual(plain(await passwords.exportLegacy()), [{ name: 'shop.example', url: 'https://shop.example', username: 'alice@example.com', password: 'Shop-Pass-1', note: 'main account' }])
+  assert.equal(await passwords.removeLegacy(), 1)
+  assert.equal(await passwords.legacyCount(), 0)
+  assert.deepEqual(plain((await passwords.list()).map((item) => item.origin)), ['https://intranet.example', 'https://other.example'], 'site sign-ins stay')
+  const after = JSON.parse(readFileSync(file, 'utf8'))
+  assert.equal(after.items.some((item: { kind: string }) => item.kind === 'form'), false)
+  assert.deepEqual(after.neverSaved, [])
+  assert.equal(await passwords.removeLegacy(), 0)
 })
 
 test('Linux without a keyring (safeStorage basic_text) is refused', async () => {
@@ -167,7 +138,8 @@ test('Linux without a keyring (safeStorage basic_text) is refused', async () => 
   assert.equal(encryptionStatus(fakeCrypto('gnome_libsecret')).available, true)
   assert.equal(encryptionStatus(fakeCrypto(undefined, false)).available, false)
   const { store: passwords } = store(fakeCrypto('basic_text'))
-  await assert.rejects(passwords.save({ origin: 'https://example.com', username: 'a', password: 'b' }), /keyring/)
+  await assert.rejects(passwords.remember({ origin: 'https://example.com', username: 'a', password: 'b' }), /keyring/)
+  await assert.rejects(passwords.exportLegacy(), /keyring/)
 })
 
 test('an unreadable passwords file is kept aside, not overwritten', async () => {
@@ -178,11 +150,3 @@ test('an unreadable passwords file is kept aside, not overwritten', async () => 
   assert.ok(readdirSync(dir).some((name) => name.startsWith('passwords.json.unreadable-')))
 })
 
-test('origin matching rules', () => {
-  assert.equal(matchOrigins('https://example.com', 'https://example.com', domainOf), 'exact')
-  assert.equal(matchOrigins('http://example.com', 'https://example.com', domainOf), 'exact')
-  assert.equal(matchOrigins('https://example.com', 'http://example.com', domainOf), undefined)
-  assert.equal(matchOrigins('https://a.example.com', 'https://b.example.com', domainOf), 'related')
-  assert.equal(matchOrigins('https://a.example.com:8443', 'https://b.example.com', domainOf), undefined)
-  assert.equal(matchOrigins('https://10.0.0.1', 'https://10.0.0.2', domainOf), undefined)
-})

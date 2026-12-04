@@ -1,4 +1,6 @@
 import type { RelayActionResult, RelayClientSnapshot } from './relay-types'
+import type { BrowsingDataKind, BrowsingDataRequest } from './browsing-data'
+import type { AgentUiRequest, AgentUiSession } from './agent-protocol'
 import type { VastExtensionKind, VastNativeRuntimeState, VastNativePermission, VastPermissionMetadata, VastExtensionContributionSnapshot, VastContributionDispatchOutcome, VastUiBrokerRequest, VastUiBrokerResponse } from './extension-native-api'
 import type { ExtensionInstallSource, ExtensionPackagePreview, ExtensionTrustLevel, ExtensionUpdateState, VastHubCatalogResult, VastHubExtensionDetails } from './extension-marketplace'
 import type { OnboardingState } from './onboarding'
@@ -8,12 +10,7 @@ import type { BrowserImportCatalog, BrowserImportCommitReceipt, BrowserImportCom
 import type {
   ClientCertificateRequest,
   HttpAuthRequest,
-  PasswordImportResult,
-  PasswordManagerState,
-  PasswordOfferAction,
-  PasswordSaveOffer,
-  PasswordSuggestionsPayload,
-  SavedPassword
+  PasswordManagerState
 } from './passwords/types'
 
 import type { CustomSearchEngine } from './custom-search-engines'
@@ -231,6 +228,7 @@ export interface Workspace {
   activeTabId?: ID
   isPrivate?: boolean
   identity?: WorkspaceIdentitySettings
+  historyPolicy?: import('./history-policy').WorkspaceHistoryPolicy
   createdAt: number
   updatedAt: number
 }
@@ -414,6 +412,11 @@ export type NewTabBackground =
   | 'custom'
 
 export interface BrowserSettings {
+  downloads: {
+    /** Empty uses the operating system's Downloads folder. */
+    directory: string
+    askWhereToSave: boolean
+  }
   theme: ThemePreference
   accentColor: string
   appearance: {
@@ -486,8 +489,12 @@ export interface BrowserSettings {
     fingerprintingExceptions: string[]
     webRtcPolicy: WebRtcPolicy
     webRtcExceptions: string[]
+    /** Legacy profile migration input. Use Workspace.historyPolicy for new settings. */
     fakeHistoryEnabled: boolean
+    /** Kept equal to clearOnExit.includes('cookies') so 1.1.x still reads it after a downgrade. */
     clearCookiesOnExit: boolean
+    /** Browsing data removed whenever Vast closes (or at the next start after a crash). */
+    clearOnExit: BrowsingDataKind[]
     privateWorkspaceDefault: boolean
     disableHistory: boolean
     disableRecentlyClosedTabs: boolean
@@ -539,10 +546,12 @@ export interface BrowserSettings {
     sitePermissions: SitePermissionOverride[]
   }
   passwords: {
-    /** Offer to save passwords after a login works. */
-    offerToSave: boolean
-    /** Show saved accounts under login fields. */
-    autofill: boolean
+    /**
+     * Save and fill sign-ins typed into Vast's own sign-in dialog, shown when a
+     * site asks for a username and password natively (HTTP Basic or Digest).
+     * Website login forms are never saved; that is left to extensions.
+     */
+    siteSignIns: boolean
   }
   network: {
     enabled: boolean
@@ -562,6 +571,7 @@ export interface BrowserSettings {
     automation: boolean
     advancedDiagnostics: boolean
     spoofing: boolean
+    agenticUse: boolean
   }
   keyboardShortcuts: Record<string, string>
 }
@@ -740,6 +750,8 @@ export interface UiPromptPayload {
   message: string
   detail?: string
   actions: UiPromptAction[]
+  /** Require a prompt action instead of dismissing by backdrop or Escape. */
+  requiresExplicitAction?: boolean
   choices?: UiPromptChoice[]
   /** "list": compact rows (device choosers) instead of thumbnail cards. */
   choiceStyle?: 'grid' | 'list'
@@ -1223,11 +1235,24 @@ export interface LocalOpenResult {
 }
 
 export interface VastApi {
+  agent: {
+    onEnabled: (callback: (enabled: boolean) => void) => () => void
+    onRequest: (callback: (request: AgentUiRequest) => void) => () => void
+    onStatus: (callback: (sessions: AgentUiSession[]) => void) => () => void
+    status: () => Promise<AgentUiSession[]>
+    ready: () => Promise<void>
+    tabsClosed: (tabs: string[]) => Promise<void>
+    reply: (id: string, value: unknown, error?: string) => Promise<void>
+    intervene: (id: string, action: 'pause' | 'resume' | 'stop') => Promise<void>
+    setEnabled: (enabled: boolean) => Promise<boolean>
+  }
   storage: {
     load: () => Promise<PersistedData>
     loadStartup: () => Promise<PersistedData>
     loadDeferred: () => Promise<{ generation: number; data: import('./profile-mutations').DeferredProfileData }>
-    commit: (change: import('./profile-mutations').RendererProfileMutation) => Promise<{ ok: boolean; error?: string }>
+    commit: (change: import('./profile-mutations').RendererProfileMutation) => Promise<{ ok: boolean; error?: string; correctedHistory?: HistoryEntry[] }>
+    setWorkspaceHistoryPolicy: (workspaceId: ID, generation: number, policy: import('./history-policy').WorkspaceHistoryPolicy) => Promise<{ ok: boolean; error?: string }>
+    onWorkspaceHistoryPolicyChanged: (callback: (workspaceId: ID, policy: import('./history-policy').WorkspaceHistoryPolicy) => void) => () => void
     clearHistory: () => Promise<{ ok: boolean; skipped?: number; error?: string }>
     save: (data: PersistedData) => Promise<{ ok: boolean; error?: string }>
     flush: (data: PersistedData) => Promise<{ ok: boolean; error?: string }>
@@ -1307,6 +1332,8 @@ export interface VastApi {
   }
   privacy: {
     clearSiteData: (origin?: string, webContentsId?: number) => Promise<{ ok: boolean; error?: string }>
+    /** Website data, site permissions and backup scrub; the caller saves its own profile lists first. */
+    deleteBrowsingData: (request: BrowsingDataRequest) => Promise<{ ok: boolean; report?: { scrubbed: number; skipped: number }; error?: string }>
     getSiteInformation: (webContentsId: number, url: string) => Promise<{ ok: boolean; info?: SiteInformation; error?: string }>
     /** Main-owned. With webContentsId the change applies to that tab's session and workspace (private stays in memory). */
     changeSitePermission: (change: {
@@ -1344,6 +1371,8 @@ export interface VastApi {
     onStateChanged: (callback: (state: RelayClientSnapshot) => void) => () => void
   }
   downloads: {
+    defaultDirectory: () => Promise<string>
+    chooseDirectory: () => Promise<{ ok: true; directory?: string } | { ok: false; error: string }>
     listCurrent: () => Promise<DownloadItem[]>
     onChanged: (callback: (item: DownloadItem) => void) => () => void
     showInFolder: (path: string) => Promise<{ ok: boolean; error?: string }>
@@ -1355,30 +1384,18 @@ export interface VastApi {
     clearCompleted: () => Promise<{ ok: boolean; error?: string }>
   }
   passwords: {
+    /** Saved site sign-ins and the website passwords Vast 1.1.0 left behind. */
     state: () => Promise<{ ok: boolean; state?: PasswordManagerState; error?: string }>
-    accept: (sessionId: string, choice: string) => Promise<{ ok: boolean; error?: string }>
-    setPopupState: (webContentsId: number, open: boolean, highlighted: boolean) => Promise<{ ok: boolean }>
-    offerPassword: (offerId: string) => Promise<{ ok: boolean; password?: string; error?: string }>
-    resolveOffer: (offerId: string, action: PasswordOfferAction, username?: string) => Promise<{ ok: boolean; error?: string }>
-    currentOffer: (webContentsId: number) => Promise<{ ok: boolean; offer?: PasswordSaveOffer }>
     resolveHttpAuth: (requestId: string, answer: { username: string; password: string; remember?: boolean } | null) => Promise<{ ok: boolean; error?: string }>
-    /** Deletes the saved login a sign-in dialog was filled from. */
+    /** Deletes the saved sign-in a sign-in dialog was filled from. */
     forgetHttpAuth: (requestId: string) => Promise<{ ok: boolean; error?: string }>
     resolveClientCertificate: (requestId: string, fingerprint: string | null) => Promise<{ ok: boolean; error?: string }>
-    reveal: (id: string, fallbackConfirmed?: boolean) => Promise<PasswordReauthResult & { password?: string }>
-    copy: (id: string, field: 'username' | 'password', fallbackConfirmed?: boolean) => Promise<PasswordReauthResult>
-    add: (input: { url: string; username: string; password: string; note?: string }) => Promise<{ ok: boolean; result?: string; error?: string }>
-    update: (id: string, change: { username?: string; password?: string; note?: string }, fallbackConfirmed?: boolean) => Promise<PasswordReauthResult & { item?: SavedPassword }>
+    /** Deletes one saved site sign-in. */
     remove: (id: string) => Promise<{ ok: boolean; removed?: boolean; error?: string }>
-    setNeverSaved: (origin: string, never: boolean) => Promise<{ ok: boolean; error?: string }>
-    importCsv: () => Promise<{ ok: boolean; canceled?: boolean; result?: PasswordImportResult; error?: string }>
-    exportCsv: (fallbackConfirmed?: boolean) => Promise<PasswordReauthResult & { canceled?: boolean; count?: number }>
-    onSuggestions: (callback: (payload: PasswordSuggestionsPayload) => void) => () => void
-    onHideSuggestions: (callback: (payload: { webContentsId: number }) => void) => () => void
-    onPopupKey: (callback: (payload: { webContentsId: number; key: string }) => void) => () => void
-    onOffer: (callback: (offer: PasswordSaveOffer) => void) => () => void
-    onOfferClosed: (callback: (payload: { webContentsId: number; offerId: string }) => void) => () => void
-    onPageState: (callback: (payload: { webContentsId: number; host: string; savedCount: number }) => void) => () => void
+    /** Exports the website passwords Vast 1.1.0 saved to a CSV file, after confirming the person. */
+    exportLegacy: (fallbackConfirmed?: boolean) => Promise<PasswordReauthResult & { canceled?: boolean; count?: number }>
+    /** Deletes the website passwords Vast 1.1.0 saved. */
+    removeLegacy: () => Promise<{ ok: boolean; removed?: number; error?: string }>
     onHttpAuth: (callback: (request: HttpAuthRequest) => void) => () => void
     onClientCertificate: (callback: (request: ClientCertificateRequest) => void) => () => void
     /** The tab behind a pending certificate request closed or crashed. */
@@ -1576,7 +1593,7 @@ export interface UpdaterEvent {
   message?: string
   autoDownload?: boolean
   autoInstallOnQuit?: boolean
-  autoInstallOnNextStart?: boolean
+  restartOnInstall?: boolean
 }
 
 export interface UpdaterDiagnostics {
@@ -1586,7 +1603,6 @@ export interface UpdaterDiagnostics {
   channel: string
   autoDownload: boolean
   autoInstallOnQuit: boolean
-  autoInstallOnNextStart?: boolean
   lastEvent?: UpdaterEvent
   lastCheckedAt?: number
   lastError?: string

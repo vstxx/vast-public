@@ -7,6 +7,7 @@
 const { spawn, execFileSync } = require('node:child_process')
 const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs')
 const { tmpdir } = require('node:os')
+const { createServer } = require('node:http')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 
@@ -46,7 +47,7 @@ class Cdp {
       const id = this.id++
       this.pending.set(id, { resolve, reject })
       this.ws.send(JSON.stringify({ id, method, params }))
-      setTimeout(() => { if (this.pending.delete(id)) reject(new Error(`${method} timed out`)) }, 30_000)
+      setTimeout(() => { if (this.pending.delete(id)) reject(new Error(`${method} timed out`)) }, 30_000).unref()
     })
   }
 
@@ -282,6 +283,132 @@ async function main() {
     await waitFor(app.session, `window.vast.storage.load().then((d) => !d.history.some((e) => e.id === 'p2'))`, 'Shift+Delete removal')
     record('palette Shift+Delete', 'removes the highlighted history entry')
     await quit(app)
+
+    // 6. Cover History through Settings and real guest navigation.
+    const visited = new Set()
+    const site = createServer((request, response) => {
+      visited.add(request.url)
+      response.writeHead(200, { 'Content-Type': 'text/html' })
+      response.end('<!doctype html><title>History fixture</title><p>Local navigation test</p>')
+    })
+    await new Promise((resolve) => site.listen(0, '127.0.0.1', resolve))
+    try {
+      profile = seed(path.join(work, 'cover'), (data) => {
+        data.onboarding = { completed: true, revision: 1 }
+        data.activeSidePanel = 'history'
+        data.sidePanelOpen = true
+        data.history = [page('cover-original', 'https://saved-history.test/', 'Original saved visit', 5)]
+        const base = { ...data.workspaces[0], activeTabId: undefined }
+        data.workspaces.push({ ...base, id: 'recording-fixture', name: 'Recording fixture', order: 1 })
+        data.workspaces.push({
+          ...base, id: 'temporary-fixture', name: 'Temporary fixture', order: 2, isPrivate: true,
+          identity: { ...base.identity, sessionMode: 'ephemeral' }
+        })
+      })
+      app = await launch(profile, port++)
+      const runCommand = async (label) => {
+        await app.session.key('k', 'KeyK', 75, 2)
+        const input = 'document.querySelector("input[placeholder=\\"Command, tab, bookmark, history, or search\\"]")'
+        await waitFor(app.session, input + ' === document.activeElement', 'focused palette')
+        await app.session.type(label)
+        const matches = `(item) => item.matches(".command-palette-item") && item.querySelector(".text-sm.font-semibold")?.textContent === ${JSON.stringify(label)}`
+        await waitFor(app.session, `[...document.querySelectorAll(".command-palette-item")].some(${matches})`, label)
+        await clickButton(app.session, matches, label)
+      }
+      const openPrivacy = async () => {
+        await runCommand('Privacy settings')
+        await waitFor(app.session, 'Boolean(document.querySelector("button[aria-label=\\"Workspace history\\"]"))', 'Workspace history setting')
+      }
+      const option = async (label, value) => {
+        await clickButton(app.session, `(item) => item.getAttribute("aria-label") === ${JSON.stringify(label)}`, label)
+        const selector = `[role=listbox][aria-label="${label}"] [data-value="${value}"]`
+        await waitFor(app.session, `Boolean(document.querySelector(${JSON.stringify(selector)}))`, value)
+        await clickButton(app.session, `(item) => item.matches(${JSON.stringify(selector)})`, value)
+      }
+      const inBody = (text) => `document.body.innerText.includes(${JSON.stringify(text)})`
+      const go = async (pathname) => {
+        const url = `http://127.0.0.1:${site.address().port}${pathname}`
+        const input = 'document.querySelector("input.address-bar-input")'
+        await app.session.evaluate(`(() => {
+          const input = ${input};
+          input.focus();
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(url)});
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        })()`)
+        await app.session.evaluate(`${input}.form.requestSubmit()`)
+        for (let attempt = 0; attempt < 100 && !visited.has(pathname); attempt++) await wait(100)
+        assert(visited.has(pathname), `Local fixture was never visited at ${pathname}. Address: ${await app.session.evaluate(`${input}.value`)}`)
+      }
+
+      await waitFor(app.session, inBody('Original saved visit'), 'original visit')
+      await openPrivacy()
+      assert(await app.session.evaluate(`(() => {
+        const labels = ['Cookie/login exceptions', 'Fingerprinting exceptions', 'WebRTC exceptions'];
+        const rows = [...document.querySelectorAll('#Privacy .settings-row')];
+        return labels.every((prefix) => {
+          const row = rows.find((element) => element.querySelector('.settings-row-label')?.textContent.trim().startsWith(prefix));
+          const input = row?.querySelector('input');
+          const label = row?.querySelector('.settings-row-label');
+          if (!input || !label) return false;
+          const field = input.getBoundingClientRect();
+          const text = label.getBoundingClientRect();
+          return field.left >= text.right && field.top < text.bottom && field.bottom > text.top;
+        });
+      })()`), 'Privacy exception inputs must align to the right of their labels.')
+      await clickButton(app.session, '(item) => item.innerText.trim() === "Preview"', 'preview')
+      await waitFor(app.session, inBody('Cover history preview'), 'cover preview')
+      await waitFor(app.session, `(() => {
+        const panel = document.querySelector('input[placeholder="Search cover history"]')?.closest('aside');
+        const visits = [...(panel?.querySelectorAll('time') ?? [])];
+        const icons = visits.map((time) => time.parentElement.querySelector('img'));
+        return icons.length > 1 && icons.every((img) => img?.complete && img.naturalWidth > 0 && !/^https?:/.test(img.currentSrc));
+      })()`, 'local favicons for all visible cover visits')
+      assert(await stored(app.session, '(d) => !d.workspaces[0].historyPolicy && d.history.length === 1'), 'Preview changed durable history.')
+      await clickButton(app.session, '(item) => item.innerText.trim() === "Use cover history"', 'enable cover')
+      await waitFor(app.session, inBody('Clear cover'), 'cover controls')
+      assert(!(await app.session.evaluate(inBody('Original saved visit'))), 'Real history appeared under cover.')
+      await go('/covered')
+      await waitFor(app.session, 'window.vast.storage.load().then((d) => d.tabs.some((t) => t.url.endsWith("/covered")))', 'covered navigation saved as a tab')
+      assert(await stored(app.session, '(d) => d.history.map((item) => item.id).join(",") === "cover-original"'), 'Cover navigation changed the real history.')
+
+      const defaultWorkspaceName = await stored(app.session, '(d) => d.workspaces[0].name')
+      for (const [id, name, pathname] of [['temporary-fixture', 'Temporary fixture', '/temporary'], ['recording-fixture', 'Recording fixture', '/recorded']]) {
+        await runCommand(`Switch to ${name}`)
+        await waitFor(app.session, `window.vast.storage.load().then((d) => d.activeWorkspaceId === "${id}")`, id)
+        await go(pathname)
+      }
+      await waitFor(app.session, 'window.vast.storage.load().then((d) => d.history.some((item) => item.url.endsWith("/recorded")))', 'other workspace records normally')
+      assert(await stored(app.session, '(d) => d.history.length === 2 && !d.history.some((item) => /\\/(covered|temporary)$/.test(item.url))'), 'A paused or temporary visit leaked to history.')
+      await runCommand(`Switch to ${defaultWorkspaceName}`)
+      await openPrivacy()
+      await option('Cover language', 'pl')
+      await waitFor(app.session, 'window.vast.storage.load().then((d) => d.workspaces[0].historyPolicy.cover.language === "pl")', 'Polish cover settings saved')
+      await clickButton(app.session, '(item) => item.innerText.trim() === "Open history"', 'return to cover panel')
+      await waitFor(app.session, inBody('wyszukiwanie'), 'Polish timeline')
+      await clickButton(app.session, '(item) => item.innerText.trim() === "Clear cover"', 'clear cover')
+      await waitFor(app.session, inBody('Cover history is empty.'), 'empty cover')
+      await quit(app)
+
+      app = await launch(profile, port++)
+      await waitFor(app.session, inBody('Cover history is empty.'), 'cover stays cleared after restart')
+      await clickButton(app.session, '(item) => item.innerText.trim() === "Generate"', 'generate after restart')
+      await waitFor(app.session, inBody('wyszukiwanie'), 'cover regenerated')
+      await openPrivacy()
+      await option('Workspace history', 'record')
+      await waitFor(app.session, 'window.vast.storage.load().then((d) => d.workspaces[0].historyPolicy.mode === "record")', 'recording resumed')
+      await app.session.key('Escape', 'Escape', 27)
+      await waitFor(app.session, inBody('Original saved visit'), 'original history returned')
+      await openPrivacy()
+      await option('Workspace history', 'off')
+      await waitFor(app.session, 'window.vast.storage.load().then((d) => d.workspaces[0].historyPolicy.mode === "off")', 'history paused')
+      await app.session.key('Escape', 'Escape', 27)
+      await waitFor(app.session, inBody('History recording is off in this workspace.'), 'History off state')
+      await go('/off')
+      await waitFor(app.session, 'window.vast.storage.load().then((d) => d.tabs.some((t) => t.url.endsWith("/off")))', 'History off navigation saved as a tab')
+      assert(await stored(app.session, '(d) => d.history.length === 2 && !d.history.some((item) => item.url.endsWith("/off"))'), 'History Off saved the visit.')
+      record('Cover History', 'preview, generation, isolation, normal and temporary navigation, clear, restart, original history and Off')
+      await quit(app)
+    } finally { site.close() }
 
     console.log(JSON.stringify({ ok: true, passed: results }))
   } finally {

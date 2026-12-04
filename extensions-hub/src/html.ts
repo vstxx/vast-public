@@ -23,7 +23,7 @@ function downloadsLabel(item: CatalogViewItem): string {
   return item.upstream ? `Installed from ${escapeHtml(item.publisherName)}` : `${item.downloads.toLocaleString('en-US')} downloads`
 }
 
-type PageSection = 'publishers' | 'explore' | 'dashboard' | 'review'
+type PageSection = 'publishers' | 'explore' | 'dashboard' | 'review' | 'reports'
 
 const ICONS = {
   'arrow-right': '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
@@ -42,11 +42,11 @@ function svgIcon(name: IconName, motion: IconMotion = ''): string {
 const GITHUB_ICON = '<svg class="button__icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg>'
 
 function page(title: string, content: string, session?: HubSession, active: PageSection = 'publishers'): string {
-  const navItem = (href: string, label: string, key: string): string => `<a class="nav-item${active === key ? ' is-active' : ''}" href="${href}"${active === key ? ' aria-current="page"' : ''}>${label}</a>`
-  const reviewNavigation = session && session.publisher.role !== 'publisher' ? `${navItem('/review', 'Review', 'review')}<a class="nav-item" href="/review/reports">Reports</a>` : ''
+  const navItem = (href: string, label: string, key: PageSection): string => `<a class="nav-item${active === key ? ' is-active' : ''}" href="${href}"${active === key ? ' aria-current="page"' : ''}>${label}</a>`
+  const reviewNavigation = session && session.publisher.role !== 'publisher' ? `${navItem('/review', 'Review', 'review')}${navItem('/review/reports', 'Reports', 'reports')}` : ''
   const leftNavigation = `${navItem('/', 'Publishers', 'publishers')}${navItem('/explore', 'Catalog', 'explore')}${session ? navItem('/dashboard', 'Dashboard', 'dashboard') : ''}${reviewNavigation}`
   const account = session
-    ? `<a class="account-pill" href="/dashboard"><span class="account-pill__status" aria-hidden="true"></span><span>${escapeHtml(session.publisher.publisherName)}</span></a><button class="nav-item nav-item--button" data-action="logout" data-url="/auth/logout">Sign out</button>`
+    ? `<a class="account-pill" href="/dashboard" aria-label="Dashboard for ${escapeHtml(session.publisher.publisherName)}"><span class="account-pill__status" aria-hidden="true"></span><span>${escapeHtml(session.publisher.publisherName)}</span></a><button class="nav-item nav-item--button" data-action="logout" data-url="/auth/logout">Sign out</button>`
     : `<a class="nav-item nav-item--signin" href="/auth/github/start">${GITHUB_ICON}Sign in with GitHub</a>`
 
   return `<!doctype html>
@@ -67,7 +67,7 @@ function page(title: string, content: string, session?: HubSession, active: Page
     <div class="site-shell">
       <header class="topbar">
         <div class="topbar__inner">
-          <nav class="topbar__nav" aria-label="Primary navigation">${leftNavigation}</nav>
+          <nav class="topbar__nav topbar__nav--primary" aria-label="Primary navigation">${leftNavigation}</nav>
           <a class="brand" href="/" aria-label="Vast Extensions for Publishers home"><img class="brand__image" src="/vast-extensions-for-publishers.png" alt="Vast Extensions for Publishers"></a>
           <nav class="topbar__nav topbar__nav--right" aria-label="Publisher account">${account}</nav>
         </div>
@@ -139,36 +139,138 @@ export interface DashboardExtension {
   name: string
   slug: string
   status: string
+  currentReleaseId?: string
   dataPractice: 'local-only' | 'external-processing' | 'undisclosed'
   privacyPolicyUrl?: string
   remoteServices: string
-  releases: Array<{ id: string; version: string; status: string; createdAt: string }>
+  releases: Array<{ id: string; version: string; status: string; createdAt: string; validation?: string[]; reviewNote?: string }>
 }
 
-export function dashboardPage(extensions: DashboardExtension[], session: HubSession, categories: string[], termsAccepted: boolean): string {
-  const options = categories.map((category) => `<option value="${escapeHtml(category)}">${escapeHtml(category)}</option>`).join('')
-  const listings = extensions.map((extension) => {
-    const releases = extension.releases.map((release) => `<div class="release"><div><strong>Version ${escapeHtml(release.version)}</strong><span class="release__date">${escapeHtml(release.createdAt)}</span></div><span class="badge badge--quiet">${escapeHtml(release.status)}</span>${release.status === 'draft' || release.status === 'changes' ? `<button class="button button--quiet" data-action="submit" data-url="/v1/publisher/releases/${escapeHtml(release.id)}/submit">Submit for review</button>` : ''}</div>`).join('')
-    const localSelected = extension.dataPractice === 'local-only' ? ' selected' : ''
-    const externalSelected = extension.dataPractice === 'external-processing' ? ' selected' : ''
-    const undisclosedOption = extension.dataPractice === 'undisclosed' ? '<option value="" selected disabled>Select a declaration</option>' : ''
-    return `<article class="panel listing-card">
-      <div class="listing-card__header"><div><h2>${escapeHtml(extension.name)}</h2><p class="muted">/${escapeHtml(extension.slug)}</p></div><div class="listing-card__identity"><span class="badge">${escapeHtml(extension.status)}</span><code>${escapeHtml(extension.id)}</code></div></div>
-      <form class="form-grid listing-data-form" data-extension-id="${escapeHtml(extension.id)}"><label class="field"><span>Data practices</span><select required name="dataPractice">${undisclosedOption}<option value="local-only"${localSelected}>Local processing only</option><option value="external-processing"${externalSelected}>External processing or transmission</option></select></label><label class="field"><span>Privacy policy URL <em>Required for external processing</em></span><input name="privacyPolicyUrl" type="url" value="${escapeHtml(extension.privacyPolicyUrl ?? '')}" placeholder="https://"></label><label class="field wide"><span>Remote services <em>Required for external processing</em></span><textarea name="remoteServices" maxlength="2000" placeholder="Name the services and explain why they are used.">${escapeHtml(extension.remoteServices)}</textarea></label><div class="form-actions wide"><span>Keep this declaration current when extension behavior changes.</span><button class="button button--quiet" type="submit"${termsAccepted ? '' : ' disabled'}>Save data practices</button></div></form>
-      <div class="upload-section"><div class="upload-section__heading"><h3>Release assets</h3><p>Add only what is ready for validation or review.</p></div><div class="upload-grid">
-        <form class="upload-form" data-extension-id="${escapeHtml(extension.id)}"><div class="upload-form__copy"><span class="upload-form__number">01</span><div><strong>Extension package</strong><span>Validated .vext release bundle</span></div></div><label class="file-picker"><input required name="package" type="file" accept=".vext,application/vnd.vast.extension+zip"><span class="file-picker__surface"><span class="file-picker__action">Choose package</span><span class="file-picker__name" data-file-name data-empty="No file selected">No file selected</span></span></label><button class="button button--quiet" type="submit">Validate upload</button></form>
-        <form class="upload-form media-upload-form" data-extension-id="${escapeHtml(extension.id)}" data-kind="icon"><div class="upload-form__copy"><span class="upload-form__number">02</span><div><strong>Catalog icon</strong><span>Square PNG, JPEG or WebP</span></div></div><label class="file-picker"><input required type="file" accept="image/png,image/jpeg,image/webp"><span class="file-picker__surface"><span class="file-picker__action">Choose image</span><span class="file-picker__name" data-file-name data-empty="No file selected">No file selected</span></span></label><button class="button button--quiet" type="submit">Upload icon</button></form>
-        <form class="upload-form media-upload-form" data-extension-id="${escapeHtml(extension.id)}" data-kind="screenshot"><div class="upload-form__copy"><span class="upload-form__number">03</span><div><strong>Catalog screenshot</strong><span>Up to five PNG, JPEG or WebP previews</span></div></div><label class="file-picker"><input required type="file" accept="image/png,image/jpeg,image/webp"><span class="file-picker__surface"><span class="file-picker__action">Choose image</span><span class="file-picker__name" data-file-name data-empty="No file selected">No file selected</span></span></label><button class="button button--quiet" type="submit">Add screenshot</button></form>
-      </div></div>
-      <div class="release-list"><div class="release-list__heading"><span>Releases</span><span>${extension.releases.length}</span></div>${releases || '<p class="status">No releases uploaded yet.</p>'}</div>
-    </article>`
+export type DashboardSection = 'releases' | 'media' | 'privacy'
+
+const dashboardHref = (id: string, section: DashboardSection = 'releases') =>
+  `/dashboard?extension=${encodeURIComponent(id)}${section === 'releases' ? '' : '&amp;section=' + section}`
+
+function dashboardStatus(): string {
+  return '<p class="status dashboard-status" role="status" hidden></p>'
+}
+
+function publisherTermsPanel(accepted: boolean): string {
+  return accepted ? '' : `<section class="panel terms-panel"><div class="panel__heading"><h2>Publisher Terms required</h2><p>Review and accept the current terms before publishing.</p></div><form method="post" id="accept-terms-form" class="terms-form"><label class="consent-control"><input required name="accepted" type="checkbox" value="true"><span>I have read and accept the current Publisher Terms.</span></label><div class="form-actions"><a class="button button--quiet" href="/legal/publisher-terms">Read terms</a><button class="button primary" type="submit">Accept terms</button></div>${dashboardStatus()}</form></section>`
+}
+
+function dashboardHeading(title: string, copy: string, trailing = ''): string {
+  return `<section class="hero hero--workspace dashboard-heading"><div><h1>${escapeHtml(title)}</h1>${copy ? `<p class="hero__copy">${copy}</p>` : ''}</div>${trailing}</section>`
+}
+
+const dashboardBack = '<a class="breadcrumb" href="/dashboard"><span aria-hidden="true">←</span> Your extensions</a>'
+
+function dashboardLabel(status: string): string {
+  return ({
+    draft: 'Draft', pending: 'In review', reviewing: 'In review', published: 'Published',
+    changes: 'Changes requested', rejected: 'Rejected', yanked: 'Withdrawn', suspended: 'Suspended', removed: 'Removed'
+  } as Record<string, string>)[status] ?? status
+}
+
+function dashboardActivity(extension: DashboardExtension): string {
+  if (['suspended', 'removed'].includes(extension.status)) return dashboardLabel(extension.status)
+  const latest = extension.releases[0]
+  if (!latest) return 'Upload first release'
+  if (latest.id === extension.currentReleaseId) return 'Published'
+  if (latest.status === 'draft') return 'Draft ready to submit'
+  return dashboardLabel(latest.status)
+}
+
+export function dashboardPage(extensions: DashboardExtension[], session: HubSession, termsAccepted: boolean): string {
+  const create = `<a class="button primary" href="/dashboard?new=1">${svgIcon('plus')}New extension</a>`
+  const rows = extensions.map(extension => {
+    const current = extension.status === 'published' && extension.releases.find(release => release.id === extension.currentReleaseId)
+    return `<li><a class="dashboard-list__row" href="${dashboardHref(extension.id)}">
+      <span class="dashboard-list__name"><strong>${escapeHtml(extension.name)}</strong><small class="muted">/${escapeHtml(extension.slug)}</small></span>
+      <span class="badge badge--quiet">${current ? `Live · v${escapeHtml(current.version)}` : 'Unpublished'}</span>
+      <span class="dashboard-list__activity">${escapeHtml(dashboardActivity(extension))}</span>
+      ${svgIcon('arrow-right', 'forward')}</a></li>`
   }).join('')
-  const verification = session.publisher.verified ? 'Verified publisher' : 'Publisher account'
-  const workflowCopy = session.publisher.role === 'admin' ? 'Create stable listings, validate packages, then review and publish releases from the trusted admin workspace.' : 'Create stable listings, validate each package, and send releases through review.'
-  return page('Publisher dashboard', `<section class="hero hero--workspace"><div><h1>${escapeHtml(session.publisher.publisherName)}</h1><p class="hero__copy">${workflowCopy}</p></div><div class="workspace-badge"><span class="workspace-badge__dot"></span><div><strong>${verification}</strong><span>${escapeHtml(session.publisher.role)}</span></div></div></section>
-    ${termsAccepted ? '' : '<section class="panel terms-panel"><div class="panel__heading"><h2>Publisher Terms required</h2><p>Review and accept the current terms before publishing.</p></div><form id="accept-terms-form" class="terms-form"><label class="consent-control"><input required name="accepted" type="checkbox" value="true"><span>I have read and accept the current Publisher Terms.</span></label><div class="form-actions"><a class="button button--quiet" href="/legal/publisher-terms">Read terms</a><button class="button primary" type="submit">Accept terms</button></div></form></section>'}
-    <section class="panel panel--form dashboard-create"><div class="panel__heading"><h2>Create extension</h2><p>Set up the catalog listing first. Packages and media are added after creation.</p></div><form id="create-extension-form" class="dashboard-form"><fieldset class="form-section"><legend>Catalog details</legend><div class="form-grid"><label class="field"><span>Name</span><input required name="name" maxlength="128" placeholder="Extension name"></label><label class="field"><span>Slug</span><input required name="slug" pattern="[a-z0-9]+(?:-[a-z0-9]+)*" maxlength="64" placeholder="extension-name"></label><label class="field wide"><span>Extension ID <em>Optional for new projects</em></span><input name="extensionId" pattern="[a-p]{32}" minlength="32" maxlength="32" placeholder="32 letters from a to p" autocomplete="off"><small>Use the ID embedded in an existing .vext package. Leave blank to generate a new ID.</small></label><label class="field"><span>Summary</span><input required name="summary" maxlength="280" placeholder="A concise catalog description"></label><label class="field"><span>Category</span><select name="category">${options}</select></label><label class="field wide"><span>Description</span><textarea required name="description" maxlength="16000" placeholder="What does this extension add to Vast?"></textarea></label></div></fieldset><fieldset class="form-section"><legend>Privacy and links</legend><div class="form-grid"><label class="field"><span>Data practices</span><select name="dataPractice"><option value="local-only">Local processing only</option><option value="external-processing">External processing or transmission</option></select></label><label class="field"><span>Privacy policy URL <em>Required for external processing</em></span><input name="privacyPolicyUrl" type="url" placeholder="https://"></label><label class="field wide"><span>Remote services <em>Leave blank if none</em></span><textarea name="remoteServices" maxlength="2000" placeholder="Name the services and explain why they are used."></textarea></label><label class="field"><span>Homepage <em>Optional</em></span><input name="homepage" type="url" placeholder="https://"></label><label class="field"><span>Source URL <em>Optional</em></span><input name="sourceUrl" type="url" placeholder="https://github.com/"></label></div></fieldset><div class="form-actions"><span>Fields can be edited before the first release is published.</span><button class="button primary" type="submit"${termsAccepted ? '' : ' disabled'}>${svgIcon('plus')}Create listing</button></div></form></section>
-    <section class="workspace-section"><div class="section-heading"><div><h2>Your extensions</h2></div><span class="result-count">${extensions.length} ${extensions.length === 1 ? 'listing' : 'listings'}</span></div>${listings || '<div class="empty-state"><span class="empty-state__mark" aria-hidden="true"></span><div><h2>No extension listings yet.</h2><p>Create your first listing above, then upload its release package.</p></div></div>'}</section>`, session, 'dashboard')
+  return page('Publisher dashboard', `${dashboardHeading('Your extensions', 'Manage listings and check release status.', create)}
+    ${publisherTermsPanel(termsAccepted)}
+    ${rows ? `<ul class="panel dashboard-list" aria-label="Your extensions">${rows}</ul>` :
+      '<div class="empty-state"><span class="empty-state__mark" aria-hidden="true"></span><div><h2>No extension listings yet.</h2><p>Create a listing to upload your first release.</p></div></div>'}`, session, 'dashboard')
+}
+
+export function dashboardCreatePage(session: HubSession, categories: string[], termsAccepted: boolean): string {
+  const options = categories.map(category => `<option value="${escapeHtml(category)}">${escapeHtml(category.replaceAll('-', ' '))}</option>`).join('')
+  return page('Create extension', `${dashboardBack}${dashboardHeading('Create extension', 'Add the catalog details before uploading a release package.')}
+    ${publisherTermsPanel(termsAccepted)}
+    <section class="panel panel--form dashboard-create"><form method="post" id="create-extension-form" class="dashboard-form"><fieldset class="form-section"><legend>Catalog details</legend><div class="form-grid"><label class="field"><span>Name</span><input required name="name" maxlength="128" placeholder="Extension name"></label><label class="field"><span>Slug</span><input required name="slug" pattern="[a-z0-9]+(?:\\-[a-z0-9]+)*" maxlength="64" placeholder="extension-name"></label><label class="field wide"><span>Extension ID <em>Optional for new projects</em></span><input name="extensionId" pattern="[a-p]{32}" minlength="32" maxlength="32" placeholder="32 letters from a to p" autocomplete="off"><small>Use the ID embedded in an existing .vext package. Leave blank to generate a new ID.</small></label><label class="field"><span>Summary</span><input required name="summary" maxlength="280" placeholder="A concise catalog description"></label><label class="field"><span>Category</span><select name="category">${options}</select></label><label class="field wide"><span>Description</span><textarea required name="description" maxlength="16000" placeholder="What does this extension add to Vast?"></textarea></label></div></fieldset><fieldset class="form-section"><legend>Privacy and links</legend><div class="form-grid"><label class="field"><span>Data practices</span><select name="dataPractice"><option value="local-only">Local processing only</option><option value="external-processing">External processing or transmission</option></select></label><label class="field"><span>Privacy policy URL <em>Required for external processing</em></span><input name="privacyPolicyUrl" type="url" placeholder="https://"></label><label class="field wide"><span>Remote services <em>Leave blank if none</em></span><textarea name="remoteServices" maxlength="2000" placeholder="Name the services and explain why they are used."></textarea></label><label class="field"><span>Homepage <em>Optional</em></span><input name="homepage" type="url" placeholder="https://"></label><label class="field"><span>Source URL <em>Optional</em></span><input name="sourceUrl" type="url" placeholder="https://github.com/"></label></div></fieldset><div class="form-actions"><a class="button button--quiet" href="/dashboard">Cancel</a><button class="button primary" type="submit"${termsAccepted ? '' : ' disabled'}>${svgIcon('plus')}Create listing</button></div>${dashboardStatus()}</form></section>`, session, 'dashboard')
+}
+
+function dashboardUpload(extensionId: string, enabled: boolean, type?: 'icon' | 'screenshot'): string {
+  const title = type === 'icon' ? 'Catalog icon' : type === 'screenshot' ? 'Catalog screenshot' : 'Extension package'
+  const hint = type === 'icon' ? 'Square PNG, JPEG or WebP' : type === 'screenshot' ? 'Up to five PNG, JPEG or WebP previews' : 'Upload a .vext file to validate it and save a draft.'
+  const submit = type === 'icon' ? 'Upload icon' : type === 'screenshot' ? 'Add screenshot' : 'Validate package'
+  const format = type ? 'image/png,image/jpeg,image/webp' : '.vext,application/vnd.vast.extension+zip'
+  return `<form method="post" class="upload-form${type ? ' media-upload-form' : ''}" data-extension-id="${escapeHtml(extensionId)}"${type ? ` data-kind="${type}"` : ''}>
+    <div class="upload-form__copy"><div><strong>${title}</strong><span>${hint}</span></div></div>
+    <label class="file-picker"><input required type="file" accept="${format}" aria-label="${type ? 'Choose ' + type : 'Choose extension package'}"${enabled ? '' : ' disabled'}>
+      <span class="file-picker__surface"><span class="file-picker__action">${type ? 'Choose image' : 'Choose package'}</span><span class="file-picker__name" data-file-name>No file selected</span></span></label>
+    <button class="button ${type ? 'button--quiet' : 'primary'}" type="submit"${enabled ? '' : ' disabled'}>${submit}</button>${dashboardStatus()}</form>`
+}
+
+function dashboardPrivacy(extension: DashboardExtension, enabled: boolean): string {
+  const practices = extension.dataPractice
+  const localSelected = practices === 'local-only' ? ' selected' : ''
+  const externalSelected = practices === 'external-processing' ? ' selected' : ''
+  return `<section class="panel panel--form"><div class="panel__heading"><h2>Data practices</h2></div>
+    <form method="post" class="form-grid listing-data-form" data-extension-id="${escapeHtml(extension.id)}">
+      <label class="field"><span>Processing</span><select required name="dataPractice">
+        ${practices === 'undisclosed' ? '<option value="" selected disabled>Select a declaration</option>' : ''}
+        <option value="local-only"${localSelected}>Local processing only</option><option value="external-processing"${externalSelected}>External processing or transmission</option>
+      </select></label>
+      <label class="field"><span>Privacy policy URL <em>Required for external processing</em></span><input name="privacyPolicyUrl" type="url" value="${escapeHtml(extension.privacyPolicyUrl ?? '')}" placeholder="https://"></label>
+      <label class="field wide"><span>Remote services</span><textarea name="remoteServices" maxlength="2000">${escapeHtml(extension.remoteServices)}</textarea></label>
+      <div class="form-actions wide"><button class="button primary" type="submit"${enabled ? '' : ' disabled'}>Save data practices</button></div>
+      <div class="wide">${dashboardStatus()}</div>
+    </form></section>`
+}
+
+function dashboardRelease(extension: DashboardExtension, release: DashboardExtension['releases'][number], enabled: boolean): string {
+  const canSubmit = ['draft', 'changes', 'rejected'].includes(release.status)
+  const disclosure = extension.dataPractice !== 'undisclosed' &&
+    (extension.dataPractice !== 'external-processing' || Boolean(extension.privacyPolicyUrl && extension.remoteServices))
+  const date = new Date(release.createdAt).toLocaleDateString('en-US', { dateStyle: 'medium', timeZone: 'UTC' })
+  const id = escapeHtml(release.id)
+  return `<details class="dashboard-release" id="${id}"${canSubmit && release === extension.releases[0] ? ' open' : ''}>
+    <summary class="release"><div><strong>Version ${escapeHtml(release.version)}</strong><span class="release__date">${escapeHtml(date)}</span></div>
+      <span class="badge badge--quiet">${escapeHtml(dashboardLabel(release.status))}</span><span aria-hidden="true" class="dashboard-release__chevron"></span></summary>
+    <div class="dashboard-release__body">
+      ${release.reviewNote ? `<div><h3>Reviewer feedback</h3><p class="muted dashboard-note">${escapeHtml(release.reviewNote)}</p></div>` : ''}
+      ${release.validation?.length ? `<div><h3>Package validation</h3><ul>${release.validation.map(finding => `<li>${escapeHtml(finding)}</li>`).join('')}</ul></div>` : '<p class="status">No validation findings recorded.</p>'}
+      ${canSubmit ? `<form method="post" class="dashboard-submit" data-url="/v1/publisher/releases/${id}/submit">
+        ${!disclosure ? `<a class="resource-link" href="${dashboardHref(extension.id, 'privacy')}">Complete data practices before submitting${svgIcon('arrow-right')}</a>` : ''}
+        <label class="consent-control"><input name="warrantyAccepted" type="checkbox" required${enabled && disclosure ? '' : ' disabled'}><span>I confirm that this release and its disclosures comply with the <a href="/legal/publisher-terms">Publisher Terms</a>.</span></label>
+        <button class="button primary" type="submit"${enabled && disclosure ? '' : ' disabled'}>Submit for review</button>${dashboardStatus()}</form>` : ''}
+    </div></details>`
+}
+
+export function dashboardListingPage(extension: DashboardExtension, section: DashboardSection, session: HubSession, termsAccepted: boolean): string {
+  const enabled = termsAccepted && !['suspended', 'removed'].includes(extension.status)
+  const tabs: Array<[DashboardSection, string]> = [['releases', 'Releases'], ['media', 'Catalog media'], ['privacy', 'Data practices']]
+  const navigation = tabs.map(([key, title]) =>
+    `<a class="category-chip${section === key ? ' is-active' : ''}" href="${dashboardHref(extension.id, key)}"${section === key ? ' aria-current="page"' : ''}>${title}</a>`).join('')
+  const releases = `<div class="dashboard-releases">
+    ${dashboardUpload(extension.id, enabled)}
+    <section class="panel listing-card dashboard-history"><div class="panel__heading"><h2>Release history</h2></div>
+      ${extension.releases.length ? extension.releases.map(release => dashboardRelease(extension, release, enabled)).join('') :
+        '<p class="status">No releases uploaded yet.</p>'}
+    </section></div>`
+  const media = `<section class="panel listing-card"><div class="panel__heading"><h2>Catalog media</h2></div>
+    <div class="dashboard-media">${dashboardUpload(extension.id, enabled, 'icon')}${dashboardUpload(extension.id, enabled, 'screenshot')}</div>
+  </section>`
+  return page(extension.name, `${dashboardBack}${dashboardHeading(extension.name, `<span class="badge">${escapeHtml(dashboardLabel(extension.status))}</span> <code class="dashboard-id">${escapeHtml(extension.id)}</code>`,
+    extension.status === 'published' ? `<a class="button button--quiet" href="/extension/${escapeHtml(extension.id)}">View in catalog${svgIcon('arrow-right', 'forward')}</a>` : '')}
+    ${publisherTermsPanel(termsAccepted)}
+    <nav class="category-list dashboard-tabs" aria-label="Manage extension">${navigation}</nav>
+    ${section === 'media' ? media : section === 'privacy' ? dashboardPrivacy(extension, enabled) : releases}`, session, 'dashboard')
 }
 
 export interface ReviewItem {
@@ -238,7 +340,7 @@ export function reportReviewPage(items: ExtensionReportReviewItem[], session: Hu
       <div class="form-actions wide"><span>The action, reviewer, timestamp, legal-hold state, and notification confirmation are written to the audit trail.</span><button class="button primary" type="submit">Record decision</button></div>
     </form>
   </article>`).join('')
-  return page('Extension reports', `<section class="hero hero--workspace"><div><h1>Extension reports</h1><p class="hero__copy">Review abuse and rights reports without automatic delisting. Decisions and evidence-retention changes remain auditable.</p></div><div class="workspace-badge"><span class="workspace-badge__dot"></span><div><strong>${items.length} open</strong><span>Review workspace</span></div></div></section><section class="workspace-section">${queue || '<div class="empty-state"><span class="empty-state__mark empty-state__mark--clear" aria-hidden="true"></span><div><h2>No open reports.</h2><p>New reports will appear here for human review.</p></div></div>'}</section>`, session, 'review')
+  return page('Extension reports', `<section class="hero hero--workspace"><div><h1>Extension reports</h1><p class="hero__copy">Review abuse and rights reports without automatic delisting. Decisions and evidence-retention changes remain auditable.</p></div><div class="workspace-badge"><span class="workspace-badge__dot"></span><div><strong>${items.length} open</strong><span>Review workspace</span></div></div></section><section class="workspace-section">${queue || '<div class="empty-state"><span class="empty-state__mark empty-state__mark--clear" aria-hidden="true"></span><div><h2>No open reports.</h2><p>New reports will appear here for human review.</p></div></div>'}</section>`, session, 'reports')
 }
 
 export function legalPage(title: string, paragraphs: string[], session?: HubSession): string {

@@ -1,4 +1,4 @@
-# Translator for Vast 1.0.0
+# Translator for Vast 1.0.1
 
 Optional Extensions Hub package. Vast ships no translation engine or model; this
 extension carries the engine and downloads models only when a user asks for a
@@ -12,7 +12,7 @@ From the Vast repository root, with dependencies installed:
 ```powershell
 npm run extension:translator:engine     # once: downloads and verifies the pinned Bergamot binary
 npm run extension:translator:typecheck
-npm run extension:translator:pack       # builds dist/ and artifacts/Translator-for-Vast-1.0.0.vext
+npm run extension:translator:pack       # builds dist/ and artifacts/Translator-for-Vast-1.0.1.vext
 node scripts/translator-dom-tests.cjs   # DOM tests in real Chromium
 npm run test:translator:e2e             # Vast runtime E2E (network: model downloads)
 node resources/first-party-extensions/translator-for-vast/tools/quality.mjs

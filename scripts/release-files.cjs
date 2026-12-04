@@ -26,7 +26,11 @@ function publishedReleaseFiles(version, unsigned = false) {
   // Supporting documentation is retained in the candidate but is not a public release asset.
   return requiredReleaseFiles(version, unsigned).filter(file => !['README.md', 'Docs/data-migration-and-storage.md'].includes(file))
 }
+function linuxReleaseFiles(version) {
+  return [`Vast-${version}-x86_64.AppImage`, 'latest-linux.yml', 'SHA256SUMS-linux.txt']
+}
+
 function candidatePaths(version, unsigned) {
   return [...requiredReleaseFiles(version, unsigned).map(file => `release/${file}`), 'out/release-build-metadata.json'].sort()
 }
-module.exports = { requiredReleaseFiles, publishedReleaseFiles, candidatePaths, usesSplitStableFeed }
+module.exports = { requiredReleaseFiles, publishedReleaseFiles, linuxReleaseFiles, candidatePaths, usesSplitStableFeed }

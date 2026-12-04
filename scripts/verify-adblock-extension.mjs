@@ -4,11 +4,11 @@ import { createHash } from 'node:crypto'
 import { resolve, relative, dirname, sep } from 'node:path'
 import { validatePublisherPackage } from '../extensions-hub/src/validation.ts'
 const root=resolve('resources/first-party-extensions/adblocker-for-vast')
-const archive=resolve(process.argv[2] ?? 'artifacts/Adblocker-for-Vast-1.1.0.vext')
+const archive=resolve(process.argv[2] ?? 'artifacts/Adblocker-for-Vast-1.1.1.vext')
 const bytes=new Uint8Array(await readFile(archive))
 const summary=await validatePublisherPackage(bytes,'ighghepofocdonohadbmkbgmphppdagk','publisher_7b1e2c9f4a806d3e5b709c12')
 const manifest=JSON.parse(new TextDecoder().decode(summary.parsed.files.get('manifest.json')))
-assert.equal(manifest.name,'Adblocker for Vast');assert.equal(manifest.version,'1.1.0')
+assert.equal(manifest.name,'Adblocker for Vast');assert.equal(manifest.version,'1.1.1')
 assert.equal(manifest.key,JSON.parse(await readFile(resolve(root,'manifest.json'),'utf8')).key)
 const id=createHash('sha256').update(Buffer.from(manifest.key,'base64')).digest('hex').slice(0,32).replace(/[0-9a-f]/g,x=>String.fromCharCode(97+parseInt(x,16)))
 assert.equal(id,'ighghepofocdonohadbmkbgmphppdagk')

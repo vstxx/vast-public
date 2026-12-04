@@ -44,7 +44,6 @@ secrets/
 *.b64.txt
 /release.zip*
 /release-candidate.json
-tools/VastUpdaterBootstrapper/*Generated.cs
 chromium-port/.reports/
 chromium-port/.artifacts/
 chromium-port/.generated/

@@ -31,5 +31,8 @@ test('main reports replacements and history rewrites the entry instead of adding
   assert.match(runtime, /committedEntries\.delete\(contents\.id\)/)
   assert.match(surface, /replacesUrl: state\.replacedUrl/)
   // A replacement keeps the visit count and does not grow the history.
-  assert.match(store, /const nextEntry: HistoryEntry = \{ \.\.\.replaced, url: entry\.url,[^}]*lastVisitedAt: now \}/)
+  assert.match(store, /const existing = replaced \?\? state\.history\.find/)
+  assert.match(store, /id: existing\?\.id \?\? createId\('history'\)/)
+  assert.match(store, /visitCount: \(existing\?\.visitCount \?\? 0\) \+ \(replaced \? 0 : 1\)/)
+  assert.match(store, /state\.history\.filter\(\(item\) => !matches\(item, entry\.url\) && !matches\(item, entry\.replacesUrl\)\)/)
 })

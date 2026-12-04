@@ -37,7 +37,7 @@ try {
   }
 
   $required = @(
-    'Updater/VastUpdater.ps1',
+    'Updater/vast-updater.exe',
     'Updater/updater.config.json',
     "Vast-$Version/win-unpacked/Vast.exe",
     "Vast-$Version/win-unpacked/resources/app.asar",

@@ -29,6 +29,8 @@ async function handle(request: EngineRequest): Promise<unknown> {
       return host.run(() => host.download(request.source, request.target))
     case 'engine:cancel-download':
       return { cancelled: host.store.cancel(request.pairKey) }
+    case 'engine:cancel-route-download':
+      return { cancelled: host.cancelRouteDownload(request.source, request.target) }
     case 'engine:models':
       return host.run(async () => {
         const catalog = await host.catalog()
@@ -42,6 +44,7 @@ async function handle(request: EngineRequest): Promise<unknown> {
       })
     case 'engine:delete-all-models':
       return host.run(async () => {
+        host.cancelRouteDownloads()
         host.release(false)
         await host.store.deleteAll()
         return { deleted: true }

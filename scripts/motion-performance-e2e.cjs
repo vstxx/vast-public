@@ -349,6 +349,12 @@ async function runLayout(template, layout, mode) {
     await cdp.evaluate(RECORDER)
     await until(cdp, `[...document.querySelectorAll('webview')].some((v) => v.getBoundingClientRect().width > 0 && v.getURL().includes('/page/') && !v.isLoading())`, 30_000)
     await wait(2500)
+    // Frame timing needs a painting window. While the displays are asleep or the
+    // session is locked, Windows reports every window hidden and Chromium stops
+    // requestAnimationFrame, so each measurement would only time out.
+    if (await cdp.evaluate('document.visibilityState') !== 'visible') {
+      throw new Error('The Vast window is hidden (display asleep or session locked?); rerun with the display awake.')
+    }
     refreshMs = await cdp.evaluate(`new Promise((resolve) => { const f=[]; let l=performance.now(); const t=(n)=>{ f.push(n-l); l=n; f.length<60 ? requestAnimationFrame(t) : resolve(f.sort((a,b)=>a-b)[30]) }; requestAnimationFrame(t) })`)
     results.refreshMs = round(refreshMs)
 
@@ -369,6 +375,10 @@ async function runLayout(template, layout, mode) {
       await cdp.send('LayerTree.disable').catch(() => undefined)
       results.idle = { cpuPercent: round((b.cpu - a.cpu) / ((Date.now() - t0) / 1000) * 100), workingSetMiB: round(b.ws / 1048576), privateMiB: round(b.priv / 1048576), jsHeapMiB: round(heap / 1048576), runningAnimations, compositedLayers: layers }
       console.log(JSON.stringify({ op: 'idle', ...results.idle }))
+      // An idle browser does no work. 1.1.0 shipped a save/render loop that
+      // kept the shell renderer near one full core (128% here) with no
+      // visible frame drops, so frame pacing alone did not show it.
+      assert(results.idle.cpuPercent < 10, `Idle CPU is ${results.idle.cpuPercent}% with nothing happening; profile the shell renderer for a render loop.`)
 
       await openClose(cdp, results, 'palette', '.command-palette-shell', () => keys.palette(cdp), () => keys.escape(cdp), ` && document.activeElement?.closest('.command-palette-shell')`)
       await openClose(cdp, results, 'more-menu', '.browser-tools-menu', () => cdp.click(`document.querySelector('button[title="More browser tools"]')`), () => cdp.click(`document.querySelector('button[title="More browser tools"]')`))

@@ -85,6 +85,7 @@ function WebviewSurfaceComponent({ tab, visible, selected, isPrivate, identity, 
   const [puristSafeSpaceVisible, setPuristSafeSpaceVisible] = useState(false)
   const [awaitingPagePaint, setAwaitingPagePaint] = useState(true)
   const initialUrlRef = useRef(tab.url)
+  const previousTabUrlRef = useRef(tab.url)
   const pendingInitialNavigationRef = useRef(takePendingInitialNavigation(tab.id))
   const initialReplayPendingRef = useRef(false)
   // Saved Back/Forward entries, used only when they lead to this tab's page.
@@ -382,11 +383,11 @@ function WebviewSurfaceComponent({ tab, visible, selected, isPrivate, identity, 
       updateTab(tab.id, { canGoBack: state.canGoBack, canGoForward: state.canGoForward, security: state.security, ...historyPatch })
       if (state.reason === 'navigate') {
         const latestTab = latestTabRef.current
-        addHistoryEntry({
+        if (!isPrivate) addHistoryEntry({
+          tabId: latestTab.id,
           title: state.title || latestTab.title,
           url: state.url,
           favicon: latestTab.favicon,
-          workspaceId: latestTab.workspaceId,
           replacesUrl: state.replacedUrl
         })
         rememberCurrentSite({ url: state.url, title: state.title })
@@ -773,7 +774,7 @@ function WebviewSurfaceComponent({ tab, visible, selected, isPrivate, identity, 
           if (mediaType === 'video' && mediaFlags.canShowPictureInPicture) pushContextItem(items, { id: 'media-pip', label: 'Picture in picture', action: () => mediaAction('picture-in-picture') })
           // Streams and DRM have no single file to save; Chromium says which can be.
           if (mediaFlags.canSave && /^https?:/i.test(sourceUrl)) {
-            pushContextItem(items, { id: 'media-save', label: `Save ${sourceKindLabel} as…`, detail: sourceDetail, action: saveSourceToFiles })
+            pushContextItem(items, { id: 'media-save', label: `Download ${sourceKindLabel}`, detail: sourceDetail, action: saveSourceToFiles })
           }
         }
         if (/^https?:/i.test(sourceUrl)) {
@@ -1075,12 +1076,12 @@ function WebviewSurfaceComponent({ tab, visible, selected, isPrivate, identity, 
           ? { code: 0, description: capture.error || 'PDF download failed.', validatedUrl: capture.sourceUrl }
           : undefined
       })
-      if (capture.state !== 'failed') {
+      if (capture.state !== 'failed' && !isPrivate) {
         addHistoryEntry({
+          tabId: latestTab.id,
           title: capture.filename || latestTab.title,
           url: capture.sourceUrl,
-          favicon: latestTab.favicon,
-          workspaceId: latestTab.workspaceId
+          favicon: latestTab.favicon
         })
       }
     }
@@ -1145,26 +1146,27 @@ function WebviewSurfaceComponent({ tab, visible, selected, isPrivate, identity, 
   useEffect(() => {
     const webview = ref.current
     if (!webview || isInternalUrl(tab.url)) return
+    const previousUrl = previousTabUrlRef.current
+    previousTabUrlRef.current = tab.url
     // While the mount-time replay of a window.open navigation owns this exact
     // URL, the plain load path must not race it with a metadata-free request.
     // Any different URL takes over through the normal path immediately.
     if (initialReplayPendingRef.current && tab.url === initialUrlRef.current) return
     initialReplayPendingRef.current = false
     if (guestNavigationUrlsRef.current.consume(tab.url)) return
+    // The guest already received its initial URL at mount. Replaying it at
+    // dom-ready would undo any redirect that committed during the first load.
+    if (tab.url === previousUrl) return
+    pendingUrlRef.current = null
     if (!domReadyRef.current) {
-      pendingUrlRef.current = tab.url
       // A first navigation that becomes a download never reaches dom-ready.
-      // When the user subsequently chooses another URL, do not wait forever
-      // for that impossible event: the webview is already attached, so start
-      // the replacement navigation and retain pendingUrl as a safe fallback.
-      if (tab.url !== initialUrlRef.current) {
-        try {
-          void webview.loadURL(tab.url).catch(() => {
-            if (latestTabRef.current.url === tab.url) pendingUrlRef.current = tab.url
-          })
-        } catch {
-          pendingUrlRef.current = tab.url
-        }
+      // Start a replacement as soon as the guest accepts calls. Defer only
+      // when the guest is not attached yet. Electron reports started loads
+      // that fail or abort through its navigation events.
+      try {
+        void webview.loadURL(tab.url).catch(() => undefined)
+      } catch {
+        pendingUrlRef.current = tab.url
       }
       return
     }

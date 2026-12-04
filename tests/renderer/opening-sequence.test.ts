@@ -53,7 +53,7 @@ test('opening audio has a louder default volume and clamps gain scaling', () => 
   assert.equal(OPENING_AUDIO.maxGainScale, 5.5)
   assert.equal(openingVolumeToGain(-10), 0)
   assert.equal(openingVolumeToGain(0), 0)
-  assert.equal(openingVolumeToGain(OPENING_AUDIO.defaultVolume), 0)
+  assert.equal(openingVolumeToGain(OPENING_AUDIO.defaultVolume), OPENING_AUDIO.maxGainScale)
   assert.equal(openingVolumeToGain(50), OPENING_AUDIO.maxGainScale / 2)
   assert.equal(openingVolumeToGain(100), OPENING_AUDIO.maxGainScale)
   assert.equal(openingVolumeToGain(120), OPENING_AUDIO.maxGainScale)

@@ -66,6 +66,25 @@ test('store removes history entries, returns them for undo and restores them in 
   assert.deepEqual(store.getState().history.map((item: HistoryEntry) => item.id), ['a', 'b', 'c', 'd', 'e'])
 })
 
+test('history skips temporary tab identities and keeps identical URLs in their own workspaces', () => {
+  store.setState(store.getInitialState(), true)
+  const first = store.getState().activeWorkspaceId
+  const second = store.getState().createWorkspace('Work').id
+  const temporary = store.getState().createWorkspace('Temporary', undefined, true).id
+  const url = 'https://history-fixture.test/'
+  const privateTab = store.getState().createTab({ workspaceId: first, identityWorkspaceId: temporary, url })
+  store.getState().addHistoryEntry({ tabId: privateTab.id, url, title: 'Temporary' })
+  assert.equal(store.getState().toPersistedData().history.length, 0)
+  for (const workspaceId of [first, second]) {
+    const tab = store.getState().createTab({ workspaceId, url })
+    store.getState().addHistoryEntry({ tabId: tab.id, url, title: 'Ordinary' })
+  }
+  assert.deepEqual(store.getState().history.map((entry: HistoryEntry) => entry.workspaceId), [second, first])
+  const snapshot = store.getState().addSessionSnapshot('History regression', { workspaceId: first })
+  assert.ok(snapshot)
+  assert.equal(snapshot.tabs.filter((tab: { url: string }) => tab.url === url).length, 1)
+})
+
 function withOnboardingTab(): string {
   store.setState(store.getInitialState(), true)
   const state = store.getState()

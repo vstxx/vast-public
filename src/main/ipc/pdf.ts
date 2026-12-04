@@ -1,9 +1,10 @@
 import type { BrowserWindow } from 'electron/main'
-import { app, dialog } from 'electron/main'
 import { writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
 import { assertPositiveInteger, fail, ok, type IpcHandle, type SenderWindowFor } from './registration'
-import { pdfCapturesForGuest, pdfResourceInfo, pdfResourcePath, pdfViewerUrlForResource, readPdfResourceRange, registerLocalPdfResource, sanitizePdfFilename, savePdfResource } from '../pdf-resources'
+import { pdfCapturesForGuest, pdfResourceInfo, pdfResourcePath, pdfResourceSession, pdfViewerUrlForResource, readPdfResourceRange, registerLocalPdfResource, sanitizePdfFilename, savePdfResource } from '../pdf-resources'
+import { recordSavedDownload, saveFileDownload } from '../downloads'
+
+const pdfSaveOptions = { title: 'Save PDF', filters: [{ name: 'PDF document', extensions: ['pdf'] }] }
 
 type ResolveGuest = (host: Electron.WebContents, id: number) => Electron.WebContents
 type Notify = (window: BrowserWindow, notification: {
@@ -12,6 +13,25 @@ type Notify = (window: BrowserWindow, notification: {
   message: string
   detail: string
 }) => void
+
+// A saved PDF is a download: it gets the completion notification, a Downloads
+// panel entry and the security scan. The file is already written, so a
+// failure here never turns a successful save into an error.
+function recordPdfSave(owner: BrowserWindow, ownerWebContentsId: number, id: string, savePath: string): void {
+  const warn = (error: unknown): void => console.warn('[pdf] Could not record the saved PDF as a download:', error)
+  try {
+    const resource = pdfResourceInfo(ownerWebContentsId, id)
+    void recordSavedDownload({
+      owner,
+      savePath,
+      url: resource.sourceUrl,
+      mimeType: resource.mimeType,
+      sourceSession: pdfResourceSession(ownerWebContentsId, id)
+    }).catch(warn)
+  } catch (error) {
+    warn(error)
+  }
+}
 
 function assertResourceId(value: unknown): asserts value is string {
   if (typeof value !== 'string' || !/^[a-f0-9-]{36}$/i.test(value)) throw new Error('Invalid PDF resource id.')
@@ -89,13 +109,10 @@ export function registerPdfIpc(
       assertResourceId(id)
       const owner = senderWindowFor(event)
       const suggested = sanitizePdfFilename(filename ?? pdfResourceInfo(event.sender.id, id).filename)
-      const selection = await dialog.showSaveDialog(owner, {
-        title: 'Save PDF',
-        defaultPath: join(app.getPath('downloads'), suggested),
-        filters: [{ name: 'PDF document', extensions: ['pdf'] }]
-      })
-      if (selection.canceled || !selection.filePath) return { ok: true, canceled: true }
-      await savePdfResource(owner, id, selection.filePath)
+      const savePath = await saveFileDownload(owner, suggested, pdfSaveOptions,
+        (path, exclusive) => savePdfResource(owner, id, path, exclusive))
+      if (!savePath) return { ok: true, canceled: true }
+      recordPdfSave(owner, event.sender.id, id, savePath)
       return { ok: true, canceled: false }
     } catch (error) {
       notify(senderWindowFor(event), {
@@ -107,8 +124,7 @@ export function registerPdfIpc(
   })
 
   // A PDF whose form fields were filled in: PDF.js serialized it in the
-  // viewer; main checks it is a PDF of bounded size and writes it where the
-  // person chose. The original resource is not modified.
+  // viewer; main checks it is a PDF of bounded size before saving a copy.
   handle('vast:pdf:save-edited', async (event, id: string, filename: unknown, bytes: unknown) => {
     try {
       assertResourceId(id)
@@ -116,13 +132,10 @@ export function registerPdfIpc(
       if (Buffer.from(bytes.subarray(0, 5)).toString('latin1') !== '%PDF-') throw new Error('Invalid PDF data.')
       const owner = senderWindowFor(event)
       const suggested = sanitizePdfFilename(typeof filename === 'string' ? filename : pdfResourceInfo(event.sender.id, id).filename)
-      const selection = await dialog.showSaveDialog(owner, {
-        title: 'Save PDF',
-        defaultPath: join(app.getPath('downloads'), suggested),
-        filters: [{ name: 'PDF document', extensions: ['pdf'] }]
-      })
-      if (selection.canceled || !selection.filePath) return { ok: true, canceled: true }
-      await writeFile(selection.filePath, bytes)
+      const savePath = await saveFileDownload(owner, suggested, pdfSaveOptions,
+        (path, exclusive) => writeFile(path, bytes, { flag: exclusive ? 'wx' : 'w' }))
+      if (!savePath) return { ok: true, canceled: true }
+      recordPdfSave(owner, event.sender.id, id, savePath)
       return { ok: true, canceled: false }
     } catch (error) {
       notify(senderWindowFor(event), {

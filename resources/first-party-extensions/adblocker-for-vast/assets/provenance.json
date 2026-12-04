@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "preparedAt": "2026-09-14T09:10:19.699Z",
+  "preparedAt": "2026-12-02T22:51:49.124Z",
   "files": [
     {
       "name": "MPL-2.0.txt",
@@ -43,50 +43,50 @@
       "name": "easylist.txt",
       "url": "https://easylist.to/easylist/easylist.txt",
       "license": "GPL-3.0-or-later OR CC-BY-SA-3.0",
-      "bytes": 2122794,
-      "sha256": "08ea7e3751e06bcbabe3a7e5065af6da50658ea85cafca28016abb9d2570daa4"
+      "bytes": 2102825,
+      "sha256": "80d076038b828f2e32bc1089c41b6a2a27b924cbed1435843b15ef9e0d014f1c"
     },
     {
       "name": "easyprivacy.txt",
       "url": "https://easylist.to/easylist/easyprivacy.txt",
       "license": "GPL-3.0-or-later OR CC-BY-SA-3.0",
-      "bytes": 1502417,
-      "sha256": "c92df12c205676f64a8f55077666a39f462b132314bf6148b6adda129338fbe1"
+      "bytes": 1526024,
+      "sha256": "aa91c894f1bfad1286a043d72e975fc9973bd3a5eaca7e66c8f2c49c859d0aae"
     },
     {
       "name": "ublock.txt",
       "url": "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters.txt",
       "license": "GPL-3.0",
-      "bytes": 471021,
-      "sha256": "8899ddd89e88999bb5b95023edb706feac0ea336b017d6e9cfb36e8a79775d1d"
+      "bytes": 455138,
+      "sha256": "8086c9ab9f91865bfbce14ebab8153f282410605671adfa6bf5aa0e1520bbfe3"
     },
     {
       "name": "quick-fixes.txt",
       "url": "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/quick-fixes.txt",
       "license": "GPL-3.0",
-      "bytes": 76072,
-      "sha256": "723339d9cf5ac007fee67f2011b55f2047a240a0136b5d67104333bf49ac8368"
+      "bytes": 78919,
+      "sha256": "d8668792990d416dfc56d70ad3a11bdb6f2f93ccc2bd6ccf9a11af75d60d9e8c"
     },
     {
       "name": "unbreak.txt",
       "url": "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/unbreak.txt",
       "license": "GPL-3.0",
-      "bytes": 279840,
-      "sha256": "d17744c97afd2f481d70bee564ad5db36d8724f938112773a28d5b4f62876f2e"
+      "bytes": 282010,
+      "sha256": "4356108a15dbb9494db37a1d9843000966b72562dcab997b31879bdc3cd426a2"
     },
     {
       "name": "ublock-privacy.txt",
       "url": "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/privacy.txt",
       "license": "GPL-3.0",
-      "bytes": 182502,
-      "sha256": "c203a41323e064b205d467ebd274aed82ccf996c7b91ce1666a87eb3741a2438"
+      "bytes": 185893,
+      "sha256": "a0f98c1aba65d165fa12e2232e12c4f2b343fedf6d0cedfdc1a3ec44cdcbf3d1"
     },
     {
       "name": "cookies.txt",
       "url": "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt",
       "license": "CC-BY-3.0",
-      "bytes": 892321,
-      "sha256": "3e648990a72378772084d838e5fd1c86a655075471e91e039ce8e8ac1057530c"
+      "bytes": 909191,
+      "sha256": "8a6542436e738f7f80d4b2960ffff2b46d3204b63e033bb74b9fc96334709939"
     }
   ]
 }

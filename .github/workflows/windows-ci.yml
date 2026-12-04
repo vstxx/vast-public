@@ -103,7 +103,6 @@ jobs:
       - name: Verify tab overflow and browser context menu actions
         run: node scripts/menus-e2e.cjs
       - run: npm run test:app
-      - run: npm run updater:stage
       - run: npm run test:updater
       - name: Exercise real background update downloads and cache recovery
         run: node scripts/run-updater-download-e2e.cjs

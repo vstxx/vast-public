@@ -11,11 +11,12 @@ const path = require('node:path')
 
 const root = path.resolve(__dirname, '..')
 const packagePath = path.join(root, 'artifacts', 'Translator-for-Vast-1.0.0.vext')
+const updatePath = path.join(root, 'artifacts', 'Translator-for-Vast-1.0.1.vext')
 const translatorId = 'oaamgecaoemplhkceohcpahaeampndpj'
 const dist = process.env.VAST_PATCHED_ELECTRON_DIST && path.resolve(process.env.VAST_PATCHED_ELECTRON_DIST)
 const electron = dist && path.join(dist, 'electron.exe')
 if (!electron || !fs.existsSync(electron)) throw new Error('Translator E2E requires a verified VAST_PATCHED_ELECTRON_DIST.')
-if (!fs.existsSync(packagePath)) throw new Error('Build the package first: npm run extension:translator:pack')
+if (!fs.existsSync(packagePath) || !fs.existsSync(updatePath)) throw new Error('Translator E2E requires the released 1.0.0 package and the built 1.0.1 package.')
 const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vast-translator-e2e-'))
 const timeout = process.env.CI === 'true' ? 90_000 : 45_000
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -426,16 +427,7 @@ async function main() {
   sw2.close()
 
   // ---------- Update through the same local path ----------
-  // The same package as version 1.0.1: an update preview without new permissions, and the
-  // downloaded models survive (translation works without another download).
-  const { parseVextPackage, createVextPackage } = await import('../src/shared/vext-format.ts')
-  const current = await parseVextPackage(new Uint8Array(fs.readFileSync(packagePath)))
-  const files = new Map(current.files)
-  const manifest = JSON.parse(new TextDecoder().decode(files.get('manifest.json')))
-  manifest.version = '1.0.1'
-  files.set('manifest.json', new TextEncoder().encode(JSON.stringify(manifest, null, 2)))
-  const updatePath = path.join(userDataDir, 'Translator-for-Vast-1.0.1.vext')
-  fs.writeFileSync(updatePath, await createVextPackage({ extensionId: translatorId, version: '1.0.1', publisherId: current.metadata.publisher_id, files }))
+  // The candidate must preserve the downloaded models without adding permissions.
   await mainProcess.evaluate(`(() => { const { dialog } = process.mainModule.require('electron'); dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [${JSON.stringify(updatePath)}] }); return true })()`)
   const update = await ui.evaluate('window.vast.extensions.installPackage()')
   assert(update.ok && update.preview.isUpdate, `Update preview failed: ${update.error ?? 'not an update'}`)
@@ -452,6 +444,22 @@ async function main() {
   await sw3.evaluate(`translatorDebug.startPageTranslation(${updatedTab.tabId}, 'en', 'pl')`)
   await guestWait(`document.getElementById('h').textContent !== 'The weather is changing quickly this week'`, 'translation after update')
   pass('update 1.0.0 → 1.0.1 keeps models, no permission escalation')
+  await ui.evaluate(`window.vast.extensions.dispatchContribution(${JSON.stringify(toolbar.key)})`)
+  await surfaceWait(`!document.getElementById('action').disabled && !document.getElementById('action').classList.contains('primary')`, 'updated popup shows original action')
+  await surface(`document.querySelector('[data-mode="bilingual"]').click(), true`)
+  await surfaceWait(`!document.getElementById('action').disabled && !document.getElementById('restore').hidden`, 'apply display mode on a translated page')
+  await surface(`document.getElementById('action').click(), true`)
+  await guestWait(`document.querySelector('tfv-translation') && document.getElementById('h').textContent.startsWith('The weather is changing quickly this week')`, 'updated bilingual display')
+  await sw3.evaluate(`translatorDebug.engine({ type: 'engine:download', source: 'en', target: 'de' })`)
+  await surface(`(() => { const s = document.getElementById('target'); s.value = 'de'; s.dispatchEvent(new Event('change')); return true })()`)
+  await surfaceWait(`!document.getElementById('action').disabled && !document.getElementById('restore').hidden`, 'apply target on a translated page')
+  await surface(`document.getElementById('action').click(), true`)
+  await until(async () => {
+    const state = await sw3.evaluate(`translatorDebug.pageCommand(${updatedTab.tabId}, { type: 'page:state' })`)
+    return state.status === 'translated' && state.target === 'de' && state.displayMode === 'bilingual'
+  }, 'updated German target applied')
+  await guestWait(`document.querySelector('tfv-translation[lang="de"]')`, 'German copy displayed')
+  pass('reapply display mode and target from the updated popup')
   sw3.close()
 
   // ---------- Disable and remove ----------

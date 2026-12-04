@@ -45,6 +45,6 @@ test('renderer receives only scoped capture metadata and explicit PDF operations
 test('a completed download cannot strand the guest before its next navigation', () => {
   assert.match(webview, /if \(currentUrl === tab\.url\) return/)
   assert.doesNotMatch(webview, /if \(!currentUrl \|\| currentUrl === tab\.url\) return/)
-  assert.match(webview, /if \(tab\.url !== initialUrlRef\.current\)/)
-  assert.match(webview, /void webview\.loadURL\(tab\.url\)/)
+  assert.match(webview, /if \(tab\.url === previousUrl\) return/)
+  assert.match(webview, /if \(!domReadyRef\.current\) \{[^{}]*try \{\s+void webview\.loadURL\(tab\.url\)/)
 })

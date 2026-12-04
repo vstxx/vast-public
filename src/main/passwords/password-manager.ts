@@ -1,14 +1,12 @@
-import { safeStorage, session, type WebContents } from 'electron/main'
+import { safeStorage } from 'electron/main'
 import type { BrowserSettings } from '../../shared/types'
 import type { PasswordManagerState } from '../../shared/passwords/types'
-import { VAST_DEFAULT_WEBVIEW_PARTITION } from '../../shared/oauth'
 import { windowRegistry } from '../windows/WindowRegistry'
 import { PasswordReauth } from './password-reauth'
-import { PasswordService } from './password-service'
+import { ClientCertificateService } from './client-certificate-service'
+import { SiteSignInService } from './site-sign-in-service'
 import { PASSWORDS_FILE_NAME, PasswordStore, type PasswordCrypto } from './password-store'
 import { dataFilePath } from '../data-path'
-import { getDomain } from '../tldts-runtime'
-import { isDurableSession } from '../session-persistence'
 
 /** Electron safeStorage: DPAPI on Windows, the Secret Service or KWallet on Linux. */
 const safeStorageCrypto: PasswordCrypto = {
@@ -20,47 +18,41 @@ const safeStorageCrypto: PasswordCrypto = {
 
 export interface PasswordManager {
   store: PasswordStore
+  /** Confirms the person before the website passwords left by Vast 1.1.0 are exported. */
   reauth: PasswordReauth
-  service: PasswordService
+  signIns: SiteSignInService
+  certificates: ClientCertificateService
   state(): Promise<PasswordManagerState>
 }
 
 export interface PasswordManagerOptions {
   settings(): BrowserSettings
-  /** A password-manager extension that turned the browser's manager off for a session. */
-  extensionController(targetSession: Electron.Session): Promise<{ id: string; name: string } | undefined>
 }
 
+// Site sign-ins only: password-manager extensions own website logins, so
+// nothing here depends on what an extension set through chrome.privacy.
 export function createPasswordManager(options: PasswordManagerOptions): PasswordManager {
-  const store = new PasswordStore(safeStorageCrypto, dataFilePath(PASSWORDS_FILE_NAME), getDomain)
+  const store = new PasswordStore(safeStorageCrypto, dataFilePath(PASSWORDS_FILE_NAME))
   const reauth = new PasswordReauth()
-  const service = new PasswordService(store, {
-    // A private (in-memory) session never offers to save or update a login:
-    // nothing typed there may reach the durable vault. Filling logins the
-    // person already saved stays available, as in Chrome's Incognito.
-    offerToSave: async (contents: WebContents) => isDurableSession(contents.session) && options.settings().passwords.offerToSave && !await options.extensionController(contents.session),
-    autofill: async (contents: WebContents) => options.settings().passwords.autofill && !await options.extensionController(contents.session)
-  })
-  service.install()
-  // Open manager pages refresh whenever the list changes.
+  const signIns = new SiteSignInService(store, { enabled: () => options.settings().passwords.siteSignIns })
+  const certificates = new ClientCertificateService()
+  signIns.install()
+  certificates.install()
+  // Open Settings pages refresh whenever the list changes.
   store.subscribe(() => windowRegistry.broadcast('vast:passwords:changed'))
 
   return {
     store,
     reauth,
-    service,
+    signIns,
+    certificates,
     async state() {
       const status = store.status()
-      const managedByExtension = await options.extensionController(session.fromPartition(VAST_DEFAULT_WEBVIEW_PARTITION))
-      const settings = options.settings().passwords
       return {
         available: status.available,
-        unavailableReason: status.reason,
-        enabled: (settings.offerToSave || settings.autofill) && !managedByExtension,
-        ...(managedByExtension ? { managedByExtension } : {}),
+        ...(status.reason ? { unavailableReason: status.reason } : {}),
         items: await store.list(),
-        neverSaved: await store.neverSaved(),
-        insights: await store.insights()
+        legacyWebsitePasswords: await store.legacyCount()
       }
     }
   }

@@ -3,6 +3,8 @@ import { session, type WebContents } from 'electron/main'
 import { ephemeralPartitionForWorkspaceId } from '../../shared/workspace-identity'
 import { endPrivateSession } from '../session-persistence'
 import { clearSiteData, configureWebContentsIdentity, getSiteInformation } from '../sessions'
+import { deleteBrowsingData } from '../browsing-data'
+import { parseBrowsingDataRequest, SITE_BROWSING_DATA_KINDS } from '../../shared/browsing-data'
 import { KIND_POLICIES } from '../permissions/permission-model'
 import { changeSitePermission, changeSitePermissionForContents, clearAllSitePermissions, revokeFileAccess } from '../permissions/site-permissions'
 import type { SitePermissionKind } from '../../shared/types'
@@ -16,8 +18,20 @@ export function registerPrivacyIpc(handle: IpcHandle, resolveOwnedGuest: (sender
         assertPositiveInteger(webContentsId, 'web contents identifier')
         resolveOwnedGuest(event.sender, webContentsId)
       }
-      await clearSiteData(origin, webContentsId)
+      // Everything, everywhere: every workspace session, extension data kept.
+      if (origin === undefined && webContentsId === undefined) await deleteBrowsingData({ kinds: [...SITE_BROWSING_DATA_KINDS], range: 'all' })
+      else await clearSiteData(origin, webContentsId)
       return ok()
+    } catch (error) {
+      return fail(error)
+    }
+  })
+
+  // Delete browsing data. The renderer has already saved its profile without
+  // the Vast-managed lists; this removes website data and scrubs backups.
+  handle('vast:privacy:delete-browsing-data', async (_event, input: unknown) => {
+    try {
+      return { ok: true as const, report: await deleteBrowsingData(parseBrowsingDataRequest(input)) }
     } catch (error) {
       return fail(error)
     }

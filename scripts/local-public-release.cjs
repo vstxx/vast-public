@@ -193,7 +193,7 @@ const releaseSteps = Object.freeze({
 const hotfixReleaseSteps = Object.freeze({
   prepare: [
     'compatibility-check', 'version-check', 'lint', 'targeted-test',
-    'release-tests', 'updater-stage', 'release-audit', 'archive',
+    'release-tests', 'release-audit', 'archive',
     'build', 'updater-background', 'package', 'packaged-scroll',
     'secret-scan', 'snapshot', 'seal', 'stage'
   ].map((key) => ({ key })),
@@ -202,8 +202,8 @@ const hotfixReleaseSteps = Object.freeze({
 })
 
 function assertReleaseProfile(version, requested, stored) {
-  if (requested === 'hotfix') throw new Error('The hotfix route is not approved for Vast 1.1.0.')
-  if (requested === 'standard' && version !== '1.1.0') throw new Error('The standard local route is approved only for Vast 1.1.0.')
+  if (requested === 'hotfix') throw new Error('The hotfix route is not approved for Vast 1.2.4.')
+  if (requested === 'standard' && version !== '1.2.4') throw new Error('The standard local route is approved only for Vast 1.2.4.')
   if (stored !== requested) throw new Error(`Existing release state has profile ${stored}; requested ${requested}.`)
 }
 
@@ -319,7 +319,6 @@ async function main() {
       if (key === 'lint') return npm(['run', 'lint'])
       if (key === 'targeted-test') return { command: process.execPath, args: ['--test', path.join(root, 'tests', 'renderer', 'wheel-zoom.test.ts')], env }
       if (key === 'release-tests') return npm(['run', 'test:release'])
-      if (key === 'updater-stage') return npm(['run', 'updater:stage'])
       if (key === 'release-audit') return npm(['run', 'release:audit'])
       if (key === 'preflight') return npm(['run', 'release:preflight'])
       if (key === 'relay') return npm(['run', 'verify:release-checkin', '--prefix', 'relay'])

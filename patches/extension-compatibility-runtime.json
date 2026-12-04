@@ -1,17 +1,17 @@
 {
   "schemaVersion": 2,
   "electron": {
-    "version": "45.3.4",
-    "electronBaseCommit": "f3d1a2f654d6e7ccdbc5ccdd022b147fa05f064e",
-    "chromiumVersion": "156.0.8078.100",
-    "chromiumBaseCommit": "46876a0c2df3492ed67a8846950ba6d37170b58c",
-    "patchsetRevision": "electron-45.3.4-vast-r2",
-    "patchsetSha256": "f5662d8e8824f1f066c52af84e60a455bfb03d9a59d7f3397456e9d16f160a09",
+    "version": "45.5.0",
+    "electronBaseCommit": "432a0b266147fa71bca3bbc1300746c9ace2340b",
+    "chromiumVersion": "156.0.8078.109",
+    "chromiumBaseCommit": "f8ec2e9b4054b80e455132faba2ce1a3548be61b",
+    "patchsetRevision": "electron-45.5.0-vast-r1",
+    "patchsetSha256": "2de7602f3b1075a9e1c95fde981d30a346b5d3c1f0e9f20a9ac2ebe2970d9ac5",
     "patches": [
       {
         "root": "electron",
         "path": "experiments/electron-45-patches/0004-electron-composed-webrequest-lifecycle.patch",
-        "sha256": "352a34d861a54061858141857359fd173ce8bb8204b67d3b5327367889bbece7"
+        "sha256": "372668de62e7c2e4d75950f46a20aabb1b35df0e998807649b55e6256c45696e"
       },
       {
         "root": "chromium",
@@ -53,8 +53,8 @@
       "platform": "win32",
       "arch": "x64",
       "fileName": "electron.exe",
-      "size": 250075136,
-      "sha256": "c1b1a7c05dd4c4bfbd9b1ecf2109e4169624d42170ce1290737d4c69eda6be84"
+      "size": 250585600,
+      "sha256": "617fe0db718cdd3313a5e2c752958010814502d1f3611ffa5794d1438f6858dd"
     }
   },
   "ece": {

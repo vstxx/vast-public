@@ -2,7 +2,7 @@
   "name": "vast-browser",
   "productName": "Vast",
   "desktopName": "Vast.desktop",
-  "version": "1.1.0",
+  "version": "1.2.4",
   "description": "A local-first desktop browser for power users, built with Electron, React, TypeScript, Vite, and Tailwind CSS.",
   "author": "VastProductions",
   "main": "out/main/main.js",
@@ -51,7 +51,7 @@
     "test": "node scripts/run-node-tests.cjs",
     "test:browser-import-data:e2e": "npm run build && node scripts/browser-import-data-e2e.cjs",
     "test:unit": "node scripts/run-node-tests.cjs",
-    "test:updater": "powershell -NoProfile -ExecutionPolicy Bypass -File tests/updater/vast-updater.test.ps1 && powershell -NoProfile -ExecutionPolicy Bypass -File tests/updater/vast-bootstrapper-release.test.ps1",
+    "test:updater": "powershell -NoProfile -ExecutionPolicy Bypass -File tests/updater/vast-updater.test.ps1 && powershell -NoProfile -ExecutionPolicy Bypass -File tests/updater/vast-bootstrapper-release.test.ps1 && powershell -NoProfile -ExecutionPolicy Bypass -File tests/updater/vast-bootstrapper-e2e.test.ps1",
     "test:updater:background": "node scripts/run-updater-download-e2e.cjs && powershell -NoProfile -ExecutionPolicy Bypass -File tests/updater/background-install-guard.test.ps1 && powershell -NoProfile -ExecutionPolicy Bypass -File tests/updater/background-startup.test.ps1",
     "test:upgrade:public": "powershell -NoProfile -ExecutionPolicy Bypass -File tests/updater/vast-public-beta-upgrade.test.ps1",
     "test:upgrade:0.1.5": "powershell -NoProfile -ExecutionPolicy Bypass -File tests/updater/vast-0.1.5-to-0.2.5-upgrade.test.ps1",
@@ -75,6 +75,7 @@
     "test:passwords:e2e": "node scripts/run-isolated-electron-e2e.cjs passwords-e2e.cjs",
     "visual:tour": "node scripts/run-isolated-electron-e2e.cjs visual-tour.cjs",
     "test:extensions:e2e": "node scripts/run-isolated-electron-e2e.cjs extensions-e2e.cjs",
+    "test:browsing-data:e2e": "node scripts/run-isolated-electron-e2e.cjs browsing-data-e2e.cjs",
     "test:extensions:native-e2e": "node scripts/run-isolated-electron-e2e.cjs native-extensions-e2e.cjs",
     "test:extensions:native-messaging-e2e": "node scripts/run-isolated-electron-e2e.cjs native-messaging-e2e.cjs",
     "test:icloud-native-lifecycle:e2e": "node scripts/icloud-native-host-lifecycle-e2e.cjs",
@@ -126,7 +127,7 @@
     "extension:translator:engine": "node resources/first-party-extensions/translator-for-vast/tools/fetch-engine.mjs",
     "extension:translator:build": "node resources/first-party-extensions/translator-for-vast/tools/build.mjs",
     "extension:translator:typecheck": "tsc --noEmit -p resources/first-party-extensions/translator-for-vast/tsconfig.json",
-    "extension:translator:pack": "npm run extension:translator:build && npm run extension:pack -- resources/first-party-extensions/translator-for-vast/dist --out artifacts/Translator-for-Vast-1.0.0.vext --publisher-id publisher_7b1e2c9f4a806d3e5b709c12",
+    "extension:translator:pack": "npm run extension:translator:build && npm run extension:pack -- resources/first-party-extensions/translator-for-vast/dist --out artifacts/Translator-for-Vast-1.0.1.vext --publisher-id publisher_7b1e2c9f4a806d3e5b709c12",
     "test:translator:e2e": "node scripts/run-isolated-electron-e2e.cjs translator-e2e.cjs",
     "test:production-pass": "node scripts/production-pass-e2e.cjs",
     "performance:regressions": "node scripts/check-production-regressions.cjs"
@@ -141,7 +142,7 @@
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.4.1",
     "@electron/fuses": "2.1.2",
-    "@ghostery/adblocker": "2.18.2",
+    "@ghostery/adblocker": "2.20.3",
     "@tailwindcss/postcss": "4.3.3",
     "@types/react": "19.2.15",
     "@types/react-dom": "19.2.3",
@@ -150,7 +151,7 @@
     "7zip-bin": "5.2.0",
     "acorn": "8.18.0",
     "clsx": "2.1.1",
-    "electron": "45.3.4",
+    "electron": "45.5.0",
     "electron-builder": "26.15.3",
     "electron-vite": "5.0.0",
     "lucide-react": "1.16.0",
@@ -167,23 +168,30 @@
     "zustand": "5.0.13"
   },
   "overrides": {
+    "app-builder-lib": {
+      "tar": "8.1.2"
+    },
+    "minimatch@>=7 <11.0.8": "11.0.10",
     "sharp": "0.35.5",
     "js-yaml": "4.3.2",
     "tmp": "0.2.7",
     "esbuild": "0.28.1",
-    "fast-uri": "3.1.8",
+    "fast-uri": "3.1.9",
+    "cross-spawn": "7.1.2",
     "@xmldom/xmldom": "0.8.15",
     "@electron/get": {
       "undici": "7.30.1"
     },
     "miniflare": {
-      "undici": "7.30.1"
+      "undici": "7.30.1",
+      "ws": "8.23.1"
     },
     "@vercel/blob": {
       "undici": "6.29.1"
     },
     "node-gyp": {
-      "undici": "6.29.1"
+      "undici": "6.29.1",
+      "tar": "8.1.2"
     },
     "@cloudflare/vitest-plugin": {
       "zod": "4.6.7"
@@ -219,10 +227,6 @@
       {
         "from": "node_modules/electron-chrome-extensions/LICENSE-GPL",
         "to": "licenses/electron-chrome-extensions-GPL-3.0.txt"
-      },
-      {
-        "from": "resources/apply-update.ps1",
-        "to": "apply-update.ps1"
       },
       {
         "from": "assets/logos/vasticon.png",

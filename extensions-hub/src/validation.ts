@@ -10,7 +10,9 @@ import { parse } from 'acorn'
 const decoder = new TextDecoder('utf-8', { fatal: true })
 const reviewedUpstreamPackages = new Map<string, { extensionId: string; version: string; publisherId: string }>([
   ['261204506fec45ac9b11dc15b9fe28b6225add7b4f3a294698f03dce33563103', { extensionId: 'nngceckbapebfimnlniiiahkandclblb', version: '2026.8.0', publisherId: 'publisher_7b1e2c9f4a806d3e5b709c12' }],
-  ['1b975a63a4917ccc9917d8a05dfe39a0b0a5b57d877e9bf3752bb8e61bacc521', { extensionId: 'ghmbeldphafepmbegfdlkpapadhbakde', version: '1.40.2', publisherId: 'publisher_7b1e2c9f4a806d3e5b709c12' }]
+  ['1b975a63a4917ccc9917d8a05dfe39a0b0a5b57d877e9bf3752bb8e61bacc521', { extensionId: 'ghmbeldphafepmbegfdlkpapadhbakde', version: '1.40.2', publisherId: 'publisher_7b1e2c9f4a806d3e5b709c12' }],
+  ['944e244693fd47270fc1d7ab267c73c1328e84aec6b1dbf043db086d9525c6d4', { extensionId: 'nngceckbapebfimnlniiiahkandclblb', version: '2026.10.2', publisherId: 'publisher_7b1e2c9f4a806d3e5b709c12' }],
+  ['8abfb66c74351af676001dde8ee13024a48b9e298c8f4e8c68fda44ad819325c', { extensionId: 'ghmbeldphafepmbegfdlkpapadhbakde', version: '1.45.0', publisherId: 'publisher_7b1e2c9f4a806d3e5b709c12' }]
 ])
 const safeSlug = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const safeCategory = /^[a-z0-9]+(?:-[a-z0-9]+)*$/

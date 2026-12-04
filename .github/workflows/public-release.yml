@@ -6,7 +6,7 @@ on:
       expected_version:
         description: Exact package version authorized for this release
         required: true
-        default: 1.1.0
+        default: 1.2.4
         type: string
       publish:
         description: Publish the verified candidate (false only builds and verifies)
@@ -24,12 +24,12 @@ on:
       previous_version:
         description: Previously published Vast version (for upgrade gate)
         required: true
-        default: 0.6.0
+        default: 1.1.0
         type: string
       previous_release_base_url:
         description: HTTPS production asset base URL for the previous signed release
         required: true
-        default: https://github.com/vstxx/vast-public/releases/download/v0.6.0
+        default: https://github.com/vstxx/vast-public/releases/download/v1.1.0
         type: string
       bootstrap_first_beta:
         description: One-time beta.1 bootstrap; allowed only while the release repository has no published releases
@@ -203,7 +203,6 @@ jobs:
           npm run build:signer --prefix extensions-hub
           npm run test:extensions:e2e
           npm run test:extensions:native-e2e
-          npm run updater:stage
           npm run test:updater
           npm run release:audit
           npm run release:check
@@ -301,6 +300,11 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
 
+      - name: Require immutable releases on the production repository
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ secrets.VAST_RELEASE_TOKEN }}
+        run: node scripts/immutable-release-guard.cjs setting
       - name: Publish matching public source snapshot and immutable tag
         if: inputs.publish
         shell: pwsh
@@ -323,8 +327,12 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
           $notes = Join-Path $env:RUNNER_TEMP 'vast-release-notes.md'
+          $releaseDetailsPath = "docs/PUBLIC_RELEASE_$version.md"
+          if (-not (Test-Path -LiteralPath $releaseDetailsPath -PathType Leaf)) { throw "Missing release notes: $releaseDetailsPath" }
+          $releaseDetails = Get-Content -Raw -Encoding utf8 -LiteralPath $releaseDetailsPath
+          if ($releaseDetails.Contains('RELEASE_NOTES_DRAFT')) { throw "Complete the $version release notes before publication." }
           $upgradeGate = if ($env:VAST_BOOTSTRAP_FIRST_BETA -eq 'true') { 'Upgrade gate: not applicable to the first signed beta; beta.2 must upgrade from this release.' } else { "Upgrade gate: verified from $env:VAST_PREVIOUS_VERSION." }
-          @("Vast $version ($env:VAST_RELEASE_CHANNEL)", "", "Source commit: $env:VAST_RELEASE_COMMIT", "", "Built, timestamp-signed and verified by the public distribution gate.", $upgradeGate) | Set-Content -LiteralPath $notes -Encoding utf8
+          @("Vast $version ($env:VAST_RELEASE_CHANNEL)", "", "Source commit: $env:VAST_RELEASE_COMMIT", "", "Built, timestamp-signed and verified by the public distribution gate.", $upgradeGate, "", $releaseDetails) | Set-Content -LiteralPath $notes -Encoding utf8
           node scripts/publish-release-assets.cjs $notes
       - name: Re-download and verify draft assets from production repository
         if: inputs.publish && env.VAST_RELEASE_ALREADY_PUBLIC != 'true'
@@ -347,6 +355,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.VAST_RELEASE_TOKEN }}
         run: npm run release:verify:published
+      - name: Confirm the published release is immutable
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ secrets.VAST_RELEASE_TOKEN }}
+        run: node scripts/immutable-release-guard.cjs release
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()

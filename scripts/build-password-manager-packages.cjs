@@ -1,6 +1,6 @@
 const { createHash } = require('node:crypto')
-const { lstat, mkdir, readFile, readdir, writeFile } = require('node:fs/promises')
-const { join, relative, resolve, sep } = require('node:path')
+const { mkdir, readFile, writeFile } = require('node:fs/promises')
+const { join, resolve } = require('node:path')
 const { readCrxIdentity } = require('./password-manager-gate/crx-identity.cjs')
 
 const PUBLISHER_ID = 'publisher_7b1e2c9f4a806d3e5b709c12'
@@ -9,18 +9,19 @@ const targets = [
   {
     key: 'bitwarden',
     id: 'nngceckbapebfimnlniiiahkandclblb',
-    version: '2026.8.0',
-    crxSha256: 'd1a5942d9c234d03382da99279932055064caae7a32cc9b157940c863165d59f',
+    version: '2026.10.2',
+    crxSha256: '5bbfc441c6ab382a8677b133aea3fc3ff2baed7ccfe6eb1b16171b42989373f2',
+    releaseZipSha256: '2ebc61246a2ea82a65c589b8484e26a5678253fa6474c26dc5b6a7a7fcacbda4',
     publisher: 'Bitwarden Inc.',
     sourceUrl: 'https://github.com/bitwarden/clients',
-    sourceRef: 'browser-v2026.8.0',
-    sourceCommit: 'f60a4606b7581c338d18091a98640ee71392f015',
-    output: 'Bitwarden-2026.8.0.vext',
+    sourceRef: 'browser-v2026.10.2',
+    sourceCommit: 'a540dcdb74db44fd90d20d721ef91a7225d5a34f',
+    output: 'Bitwarden-2026.10.2.vext',
     listing: {
       slug: 'bitwarden-password-manager',
       name: 'Bitwarden Password Manager',
       summary: 'Use the upstream Bitwarden browser extension in Vast.',
-      description: 'The unmodified upstream Bitwarden browser-extension runtime, packaged for Vast with only its CRX public key restored in manifest.json to preserve the official Chrome extension ID. Not an official or publisher-verified Bitwarden distribution.',
+      description: 'Bitwarden’s upstream open-source Chrome release, packaged for Vast with the official Chrome extension identity. The runtime files come from the publisher’s GitHub release. Maintained for Vast compatibility.',
       homepage: 'https://bitwarden.com',
       dataPractice: 'external-processing',
       privacyPolicyUrl: 'https://bitwarden.com/privacy/',
@@ -30,13 +31,13 @@ const targets = [
   {
     key: 'protonpass',
     id: 'ghmbeldphafepmbegfdlkpapadhbakde',
-    version: '1.40.2',
-    crxSha256: 'c54d144ce60fb4c1b005d1da09538c766a3f681db014046267007301c07526c8',
+    version: '1.45.0',
+    crxSha256: '4e926585424f9ed0e04dfdb8d3064e29a0a5459b9ba4f30f09fafef18f7e503d',
     publisher: 'Proton AG',
     sourceUrl: 'https://github.com/ProtonMail/WebClients',
-    sourceRef: 'applications/pass-extension 1.40.2',
-    sourceCommit: '3dd430f4de8ad38e23a70dd39e9861973f9abfd7',
-    output: 'Proton-Pass-1.40.2.vext',
+    sourceRef: 'proton-pass@1.45.0',
+    sourceCommit: 'dff435a6bfd387b7b70b5303427751a4dc291b74',
+    output: 'Proton-Pass-1.45.0.vext',
     listing: {
       slug: 'proton-pass',
       name: 'Proton Pass',
@@ -52,40 +53,31 @@ const targets = [
 
 function sha256(bytes) { return createHash('sha256').update(bytes).digest('hex') }
 
-async function collect(root, normalizePath) {
-  const files = new Map()
-  async function visit(directory) {
-    const entries = await readdir(directory, { withFileTypes: true })
-    entries.sort((left, right) => left.name.localeCompare(right.name))
-    for (const entry of entries) {
-      const absolute = join(directory, entry.name)
-      const info = await lstat(absolute)
-      if (info.isSymbolicLink()) throw new Error(`Refusing upstream symlink: ${absolute}`)
-      if (entry.isDirectory()) { await visit(absolute); continue }
-      if (!entry.isFile()) throw new Error(`Refusing upstream special file: ${absolute}`)
-      files.set(normalizePath(relative(root, absolute).split(sep).join('/')), new Uint8Array(await readFile(absolute)))
-    }
-  }
-  await visit(root)
-  return files
-}
-
 async function main() {
   const format = await import('../src/shared/vext-format.ts')
+  const { verifyCwsCrx3 } = await import('../src/main/extensions/crx3-verifier.ts')
+  const source = resolve(process.argv[2] || 'extension-reference')
   const out = resolve('artifacts')
   await mkdir(out, { recursive: true })
   const gpl = new Uint8Array(await readFile(GPL_PATH))
   for (const target of targets) {
-    const source = resolve('extension-reference', target.key)
-    const crxPath = resolve('extension-reference', `${target.key}.crx`)
+    const crxPath = join(source, `${target.key}.crx`)
     const identity = readCrxIdentity(crxPath, target.id)
     if (identity.crxSha256 !== target.crxSha256) throw new Error(`${target.key} CRX hash differs from the reviewed upstream package.`)
-    const files = await collect(source, format.normalizeVextPath)
+    let files
+    if (target.releaseZipSha256) {
+      // The pinned CRX supplies the identity. The publisher's versioned GitHub ZIP supplies all runtime bytes.
+      const releaseZip = await readFile(join(source, `${target.key}.zip`))
+      if (sha256(releaseZip) !== target.releaseZipSha256) throw new Error(`${target.key} ZIP differs from the reviewed GitHub release.`)
+      files = format.extractSecureZipEntries(releaseZip)
+    } else {
+      files = verifyCwsCrx3(await readFile(crxPath), target.id).files
+    }
     const sourceManifestBytes = files.get('manifest.json')
     if (!sourceManifestBytes) throw new Error(`${target.key} manifest is missing.`)
     const manifest = JSON.parse(new TextDecoder().decode(sourceManifestBytes))
     if (manifest.version !== target.version) throw new Error(`${target.key} version differs from the reviewed upstream version.`)
-    if ('key' in manifest) throw new Error(`${target.key} extracted manifest unexpectedly already contains a key.`)
+    if (manifest.key !== undefined && manifest.key !== identity.manifestKey) throw new Error(`${target.key} manifest key does not match the reviewed Chrome identity.`)
     files.set('manifest.json', new TextEncoder().encode(`${JSON.stringify({ ...manifest, key: identity.manifestKey }, null, 2)}\n`))
     const provenance = {
       schemaVersion: 1,
@@ -93,11 +85,16 @@ async function main() {
       upstreamExtensionId: target.id,
       upstreamVersion: target.version,
       upstreamCrxSha256: target.crxSha256,
+      ...(target.releaseZipSha256 ? {
+        upstreamReleaseZipSha256: target.releaseZipSha256,
+        upstreamReleaseArtifact: `${target.sourceUrl}/releases/download/${target.sourceRef}/dist-chrome-${target.version}.zip`,
+        crxPurpose: 'Chrome extension identity only'
+      } : {}),
       upstreamSource: target.sourceUrl,
       upstreamSourceRef: target.sourceRef,
       upstreamSourceCommit: target.sourceCommit,
       license: 'GPL-3.0-only',
-      modifications: ['Restored manifest.key from the verified CRX3 public key so Vast preserves the upstream Chrome extension ID.', 'Added this provenance record and a GPL-3.0 license copy.'],
+      modifications: ['Set manifest.key from the pinned CRX3 public key to preserve the upstream Chrome extension ID.', 'Added this provenance record and a GPL-3.0 license copy.'],
       endorsement: 'This package is maintained for Vast compatibility and does not imply upstream publisher authorization, partnership, endorsement, or verified-publisher status.'
     }
     files.set('VAST-UPSTREAM-PROVENANCE.json', new TextEncoder().encode(`${JSON.stringify(provenance, null, 2)}\n`))

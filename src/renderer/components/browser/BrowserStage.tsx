@@ -30,7 +30,8 @@ import { WebviewSurface } from './WebviewSurface'
 import { InternalPageRouter } from './InternalPageRouter'
 import { SplitPaneHeader } from './SplitViewSurface'
 import { useTabRetentionController } from './TabRetentionController'
-import { DEFAULT_WORKSPACE_IDENTITY, partitionForWorkspace, resolveWorkspaceIdentity } from '../../../shared/workspace-identity'
+import { DEFAULT_WORKSPACE_IDENTITY, partitionForWorkspace } from '../../../shared/workspace-identity'
+import { isTemporaryWorkspace } from '../../../shared/history-policy'
 
 
 export interface BrowserStageHandle {
@@ -469,7 +470,7 @@ export const BrowserStage = forwardRef<BrowserStageHandle, BrowserStageProps>(fu
                 tab={tab}
                 visible={visible}
                 selected={activeTab?.id === tab.id}
-                isPrivate={identityWorkspace ? resolveWorkspaceIdentity(identityWorkspace).sessionMode === 'ephemeral' : Boolean(workspace?.isPrivate)}
+                isPrivate={isTemporaryWorkspace(workspace) || isTemporaryWorkspace(identityWorkspace)}
                 identity={identityWorkspace?.identity ?? DEFAULT_WORKSPACE_IDENTITY}
                 partition={identityPartition}
                 identitySeed={identityWorkspace?.id ?? tab.workspaceId}

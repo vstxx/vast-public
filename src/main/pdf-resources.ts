@@ -1,6 +1,6 @@
-import { app, type BrowserWindow, type DownloadItem, type WebContents } from 'electron/main'
+import { app, type BrowserWindow, type DownloadItem, type Session, type WebContents } from 'electron/main'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, rmSync } from 'node:fs'
+import { constants, mkdirSync, rmSync } from 'node:fs'
 import { copyFile, mkdir, open, realpath, rm, stat } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -26,6 +26,8 @@ interface PdfResourceRecord {
   requestId?: number
   guestWebContentsId: number
   ownerWebContentsId?: number
+  /** The tab session the PDF was fetched in; saves from it follow its persistence. */
+  sourceSession?: Session
   sourceUrl: string
   filename: string
   mimeType: string
@@ -248,6 +250,7 @@ export function claimPdfDownload(item: DownloadItem, initiatingContents: WebCont
 
   prepareCache()
   record.ownerWebContentsId = owner.webContents.id
+  record.sourceSession = initiatingContents.session
   record.path = join(cacheRoot(), `${record.id}.pdf`)
   record.ownsPath = true
   record.filename = sanitizePdfFilename(item.getFilename() || record.filename)
@@ -377,10 +380,14 @@ export function pdfResourcePath(ownerWebContentsId: number, id: string): string 
   return ownedReadyRecord(ownerWebContentsId, id).path!
 }
 
-export async function savePdfResource(owner: BrowserWindow, id: string, destination: string): Promise<void> {
+export function pdfResourceSession(ownerWebContentsId: number, id: string): Session | undefined {
+  return ownedReadyRecord(ownerWebContentsId, id).sourceSession
+}
+
+export async function savePdfResource(owner: BrowserWindow, id: string, destination: string, exclusive = false): Promise<void> {
   const source = pdfResourcePath(owner.webContents.id, id)
   await mkdir(dirname(destination), { recursive: true })
-  await copyFile(source, destination)
+  await copyFile(source, destination, exclusive ? constants.COPYFILE_EXCL : 0)
 }
 
 export function disposePdfResources(): void {

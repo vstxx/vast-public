@@ -5,8 +5,8 @@ const { defaultOutputPath } = require('./prepare-patched-electron-dist.cjs')
 const root = join(__dirname, '..')
 const npmCli = process.env.npm_execpath
 const target = basename(String(process.argv[2] ?? ''))
-const allowedTargets = new Set(['extensions-e2e.cjs', 'native-extensions-e2e.cjs', 'native-messaging-e2e.cjs', 'adblock-extension-e2e.cjs', 'fullscreen-appearance-e2e.cjs', 'tab-reorder-state-e2e.cjs', 'translator-e2e.cjs', 'screen-share-e2e.cjs', 'exclusive-access-e2e.cjs', 'passwords-e2e.cjs', 'visual-tour.cjs'])
-const compatibilityTargets = new Set(['extensions-e2e.cjs', 'adblock-extension-e2e.cjs', 'native-messaging-e2e.cjs', 'fullscreen-appearance-e2e.cjs', 'tab-reorder-state-e2e.cjs', 'translator-e2e.cjs', 'screen-share-e2e.cjs', 'exclusive-access-e2e.cjs', 'passwords-e2e.cjs', 'visual-tour.cjs'])
+const allowedTargets = new Set(['extensions-e2e.cjs', 'native-extensions-e2e.cjs', 'native-messaging-e2e.cjs', 'adblock-extension-e2e.cjs', 'fullscreen-appearance-e2e.cjs', 'tab-reorder-state-e2e.cjs', 'translator-e2e.cjs', 'screen-share-e2e.cjs', 'exclusive-access-e2e.cjs', 'passwords-e2e.cjs', 'browsing-data-e2e.cjs', 'visual-tour.cjs'])
+const compatibilityTargets = new Set(['extensions-e2e.cjs', 'adblock-extension-e2e.cjs', 'native-messaging-e2e.cjs', 'fullscreen-appearance-e2e.cjs', 'tab-reorder-state-e2e.cjs', 'translator-e2e.cjs', 'screen-share-e2e.cjs', 'exclusive-access-e2e.cjs', 'passwords-e2e.cjs', 'browsing-data-e2e.cjs', 'visual-tour.cjs'])
 
 if (!npmCli) throw new Error('npm_execpath is required to build the Electron E2E runtime.')
 if (!allowedTargets.has(target)) throw new Error(`Unsupported isolated Electron E2E target: ${target || '(missing)'}`)

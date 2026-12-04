@@ -26,8 +26,8 @@ test('startup configures deterministic crash dumps and begins health tracking be
 test('the third launch after two interrupted boots enters safe startup and preserves the session', async () => {
   const root = await mkdtemp(join(tmpdir(), 'vast-startup-health-'))
   try {
-    assert.deepEqual(await new StartupHealthTracker(root).begin(), { safeStartup: false, consecutiveFailedStartups: 0 })
-    assert.deepEqual(await new StartupHealthTracker(root).begin(), { safeStartup: false, consecutiveFailedStartups: 1 })
+    assert.deepEqual(await new StartupHealthTracker(root).begin(), { safeStartup: false, consecutiveFailedStartups: 0, previousExitClean: true })
+    assert.deepEqual(await new StartupHealthTracker(root).begin(), { safeStartup: false, consecutiveFailedStartups: 1, previousExitClean: false })
     const tracker = new StartupHealthTracker(root)
     const recovery = await tracker.begin()
     assert.equal(recovery.safeStartup, true)
@@ -64,14 +64,33 @@ test('a stable or clean startup resets failed-start detection and keeps normal r
     await first.begin()
     await first.markStable()
     const second = new StartupHealthTracker(root)
-    assert.deepEqual(await second.begin(), { safeStartup: false, consecutiveFailedStartups: 0 })
+    // Stable but never quit: a crash after startup, so Clear on exit runs now.
+    assert.deepEqual(await second.begin(), { safeStartup: false, consecutiveFailedStartups: 0, previousExitClean: false })
     await second.markCleanExit()
     const third = new StartupHealthTracker(root)
-    assert.deepEqual(await third.begin(), { safeStartup: false, consecutiveFailedStartups: 0 })
+    assert.deepEqual(await third.begin(), { safeStartup: false, consecutiveFailedStartups: 0, previousExitClean: true })
+    assert.equal(third.dataForRenderer(data()).startupRecovery?.previousExitClean, undefined, 'the renderer never sees it')
     const healthyData = data()
     healthyData.settings.startupBehavior = 'restore'
     healthyData.settings.restorePreviousSession = true
     assert.equal(shouldRestoreTabsOnStartup(third.dataForRenderer(healthyData)), true)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('an exit whose Clear on exit did not finish reads as unclean without counting a failed start', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'vast-startup-health-'))
+  try {
+    const first = new StartupHealthTracker(root)
+    await first.begin()
+    await first.markCleanExit()
+    await first.markUncleanExit()
+    const second = new StartupHealthTracker(root)
+    assert.deepEqual(await second.begin(), { safeStartup: false, consecutiveFailedStartups: 0, previousExitClean: false })
+    // Without a clean exit first there is nothing to undo.
+    await second.markUncleanExit()
+    assert.equal(JSON.parse(await readFile(join(root, 'Startup Health', 'state.json'), 'utf8')).phase, 'booting')
   } finally {
     await rm(root, { recursive: true, force: true })
   }

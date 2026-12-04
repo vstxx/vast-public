@@ -11,7 +11,6 @@ import {
   INTERNAL_PDF_VIEWER_URL,
   INTERNAL_SESSION_TIMELINE_URL,
   INTERNAL_SITE_DATA_URL,
-  INTERNAL_PASSWORDS_URL,
   INTERNAL_UNSUPPORTED_EXTENSION_STORE_URL,
   SEARCH_ENGINES
 } from '../../shared/constants.ts'
@@ -30,7 +29,6 @@ const INTERNAL_URLS = new Set([
   INTERNAL_NETWORK_URL,
   INTERNAL_PDF_VIEWER_URL,
   INTERNAL_SITE_DATA_URL,
-  INTERNAL_PASSWORDS_URL,
   INTERNAL_DIAGNOSTICS_URL,
   INTERNAL_SESSION_TIMELINE_URL,
   INTERNAL_EXTENSIONS_URL,
@@ -195,7 +193,6 @@ export function resolveAddressInput(input: string, searchEngineId: string): stri
   if (lower === INTERNAL_NOTES_URL || lower === 'notes') return INTERNAL_NOTES_URL
   if (lower === INTERNAL_NETWORK_URL || lower === 'network' || lower === 'network devices') return INTERNAL_NETWORK_URL
   if (lower === INTERNAL_SITE_DATA_URL || lower === 'site data' || lower === 'sitedata') return INTERNAL_SITE_DATA_URL
-  if (lower === INTERNAL_PASSWORDS_URL || lower === 'passwords' || lower === 'password manager') return INTERNAL_PASSWORDS_URL
   if (lower === INTERNAL_DIAGNOSTICS_URL || lower === 'diagnostics' || lower === 'debug') return INTERNAL_DIAGNOSTICS_URL
   if (lower === INTERNAL_SESSION_TIMELINE_URL || lower === 'session timeline' || lower === 'timeline' || lower === 'sessions') return INTERNAL_SESSION_TIMELINE_URL
   if (lower === INTERNAL_EXTENSIONS_URL || lower === 'extensions' || lower === 'extension manager') return INTERNAL_EXTENSIONS_URL
@@ -247,7 +244,6 @@ export function displayUrl(url: string): string {
     return sourceUrl ? displayUrl(sourceUrl) : 'PDF Viewer'
   }
   if (matchesInternalUrl(url, INTERNAL_SITE_DATA_URL)) return 'Site Data'
-  if (matchesInternalUrl(url, INTERNAL_PASSWORDS_URL)) return 'Passwords'
   if (matchesInternalUrl(url, INTERNAL_DIAGNOSTICS_URL)) return 'Diagnostics'
   if (matchesInternalUrl(url, INTERNAL_SESSION_TIMELINE_URL)) return 'Session Timeline'
   if (matchesInternalUrl(url, INTERNAL_EXTENSIONS_URL)) return 'Extensions'
@@ -328,7 +324,6 @@ export function titleFromUrl(url: string): string {
     return sourceUrl ? titleFromUrl(sourceUrl) : 'PDF Viewer'
   }
   if (matchesInternalUrl(url, INTERNAL_SITE_DATA_URL)) return 'Diagnostics'
-  if (matchesInternalUrl(url, INTERNAL_PASSWORDS_URL)) return 'Passwords'
   if (matchesInternalUrl(url, INTERNAL_DIAGNOSTICS_URL)) return 'Diagnostics'
   if (matchesInternalUrl(url, INTERNAL_SESSION_TIMELINE_URL)) return 'Session Timeline'
   if (matchesInternalUrl(url, INTERNAL_EXTENSIONS_URL)) return 'Extensions'

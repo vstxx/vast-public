@@ -70,6 +70,22 @@ test('candidate preserves unrelated state and takes max visit count, not a sum',
   assert.equal(again.counts.history.updated, 0)
 })
 
+test('importing the same URL preserves a covered workspace row and merges profile-wide history independently', () => {
+  const current = state()
+  current.workspaces[0].historyPolicy = { mode: 'cover' }
+  const source = snapshot()
+  source.history = [{ title: 'Imported', url: 'https://same.example/', visitCount: 7, lastVisitedAt: 200 }]
+  const legacyImport = mergeImportCandidate(state(), source, ['history']).data.history[0]
+  const original = { ...legacyImport, title: 'Saved', visitCount: 2, lastVisitedAt: 100, workspaceId: current.activeWorkspaceId }
+  current.history = [original]
+  const merged = mergeImportCandidate(current, source, ['history'])
+  assert.deepEqual(merged.data.history.find((entry) => entry.id === original.id), original)
+  assert.equal(merged.counts.history.added, 1)
+  assert.equal(merged.data.history[0].workspaceId, undefined)
+  const repeated = mergeImportCandidate(merged.data, source, ['history'])
+  assert.deepEqual(repeated.data.history, merged.data.history)
+})
+
 test('candidate history cap preserves existing entries and counts only imported additions', () => {
   const source = snapshot()
   source.history = Array.from({ length: 1_100 }, (_unused, i) => ({

@@ -11,7 +11,7 @@ import type {
 } from '../shared/types'
 import { getDefaultBrowserStatus, openDefaultBrowserSettings } from './default-browser'
 import type { ImportCoordinator } from './import/import-coordinator'
-import { clearHistory, commitImportData, commitRendererProfileMutation, mutateProfileData, recordImportExtensionResult } from './storage'
+import { clearHistory, commitImportData, commitRendererProfileMutation, mutateProfileData, recordImportExtensionResult, setWorkspaceHistoryPolicy } from './storage'
 import { profileGeneration } from '../shared/profile-mutations'
 import type { BrowserImportCommitRequest, BrowserImportExtensionConfirmRequest, BrowserImportPrepareRequest } from '../shared/browser-import'
 import { takeExtensionDocumentRules } from './extensions/extension-network-bridge'
@@ -142,6 +142,7 @@ function detachedTabPayload(input: unknown): DetachedTabPayload {
 }
 
 export interface IpcServices {
+  registerAgentIpc?: (handle: TrustedIpcHandlerRegistrar, senderWindow: typeof senderWindowFor) => void
   onDataSaved?: (data: PersistedData) => void
   onDetachTab?: (tab: DetachedTabPayload) => void | Promise<void>
   featureRegistrars?: IpcFeatureRegistrar[]
@@ -222,8 +223,14 @@ export function setupIpc(services: IpcServices = {}): void {
     })
   }
 
-  const persistRendererData = async (data: PersistedData): Promise<{ ok: true } | { ok: false; error: string }> => {
+  const requireProfileWindow = (event: IpcMainInvokeEvent): void => {
+    if (windowRegistry.kindOf(senderWindowFor(event)) === 'detached') {
+      throw new Error('Profile changes must be saved from a main Vast window.')
+    }
+  }
+  const persistRendererData = async (event: IpcMainInvokeEvent, data: PersistedData): Promise<{ ok: true } | { ok: false; error: string }> => {
     try {
+      requireProfileWindow(event)
       if (!isPersistedData(data)) throw new Error('Invalid storage payload.')
       const saved = await saveRendererData(data, prepareStorageSave)
       onDataSaved?.(saved)
@@ -247,21 +254,36 @@ export function setupIpc(services: IpcServices = {}): void {
     const { notes, macroLogs, sessionSnapshots } = profile
     return { generation: profileGeneration(profile), data: { notes, macroLogs, sessionSnapshots } }
   })
-  handle('vast:storage:commit', async (_event, change: unknown) => {
+  handle('vast:storage:commit', async (event, change: unknown) => {
     try {
-      const saved = await commitRendererProfileMutation(change, prepareStorageSave)
+      requireProfileWindow(event)
+      let correctedHistory: PersistedData['history'] | undefined
+      const saved = await commitRendererProfileMutation(change, prepareStorageSave, (history) => { correctedHistory = history })
       onDataSaved?.(saved)
-      return ok()
+      return correctedHistory ? { ...ok(), correctedHistory } : ok()
     } catch (error) {
       return fail(error)
     }
   })
   handle('vast:app:cws-navigation-status', () => ({ enabled: isChromeWebStoreNavigationEnabled() }))
   for (const registerFeature of featureRegistrars) registerFeature(handle)
+  services.registerAgentIpc?.(handle, senderWindowFor)
 
-  handle('vast:storage:save', async (_event, data: PersistedData) => persistRendererData(data))
+  handle('vast:storage:save', persistRendererData)
 
-  handle('vast:storage:flush', async (_event, data: PersistedData) => persistRendererData(data))
+  handle('vast:storage:flush', persistRendererData)
+
+  handle('vast:storage:set-workspace-history-policy', async (event, workspaceId: string, generation: number, value: unknown) => {
+    try {
+      requireProfileWindow(event)
+      if (!Number.isSafeInteger(generation) || generation < 0) throw new Error('Invalid profile generation.')
+      const policy = await setWorkspaceHistoryPolicy(workspaceId, value, generation)
+      windowRegistry.broadcast('vast:workspace-history-policy-changed', workspaceId, policy)
+      return ok()
+    } catch (error) {
+      return fail(error)
+    }
+  })
 
   handle('vast:storage:scrub-history-backups', async () => {
     try {
@@ -366,7 +388,7 @@ export function setupIpc(services: IpcServices = {}): void {
     (await importCoordinator()).discard(token as string))
 
   registerAvidaeIpc(handle)
-  registerDownloadsIpc(handle)
+  registerDownloadsIpc(handle, senderWindowFor)
   if (extensionManager) registerExtensionsIpc(handle, senderWindowFor, extensionManager, resolveTrustedGuestWebContents)
   registerNetworkIpc(handle, senderWindowFor)
   registerNewTabBackgroundIpc(handle, senderWindowFor)

@@ -143,10 +143,9 @@ test('local prepare includes production checks and seals only after package veri
 
 test('hotfix prepare skips broad gates but retains build, artifact checks and immutable publication', () => {
   const keys = hotfixReleaseSteps.prepare.map((step) => step.key)
-  for (const name of ['compatibility-check', 'version-check', 'lint', 'targeted-test', 'updater-stage', 'release-audit', 'build', 'package', 'packaged-scroll', 'secret-scan', 'snapshot', 'seal', 'stage']) {
+  for (const name of ['compatibility-check', 'version-check', 'lint', 'targeted-test', 'release-audit', 'build', 'package', 'packaged-scroll', 'secret-scan', 'snapshot', 'seal', 'stage']) {
     assert.ok(keys.includes(name), `${name} must be included in the hotfix gate`)
   }
-  assert.ok(keys.indexOf('updater-stage') < keys.indexOf('release-audit'))
   for (const name of ['dependencies', 'relay-dependencies', 'preflight', 'relay', 'hub']) {
     assert.ok(!keys.includes(name), `${name} is not part of the targeted hotfix gate`)
   }
@@ -155,11 +154,11 @@ test('hotfix prepare skips broad gates but retains build, artifact checks and im
   assert.deepEqual(hotfixReleaseSteps.publish, releaseSteps.publish)
 })
 
-test('the 1.1.0 release uses the full standard gate and cannot resume under a different profile', () => {
-  assert.doesNotThrow(() => assertReleaseProfile('1.1.0', 'standard', 'standard'))
-  assert.throws(() => assertReleaseProfile('0.6.0', 'standard', 'standard'), /1\.1\.0/i)
-  assert.throws(() => assertReleaseProfile('1.1.0', 'hotfix', 'hotfix'), /hotfix/i)
-  assert.throws(() => assertReleaseProfile('1.1.0', 'standard', 'hotfix'), /profile/i)
+test('the 1.2.4 release uses the full standard gate and cannot resume under a different profile', () => {
+  assert.doesNotThrow(() => assertReleaseProfile('1.2.4', 'standard', 'standard'))
+  assert.throws(() => assertReleaseProfile('1.1.0', 'standard', 'standard'), /1\.2\.4/i)
+  assert.throws(() => assertReleaseProfile('1.2.4', 'hotfix', 'hotfix'), /hotfix/i)
+  assert.throws(() => assertReleaseProfile('1.2.4', 'standard', 'hotfix'), /profile/i)
 })
 
 test('status command reports current source without starting release work', () => {

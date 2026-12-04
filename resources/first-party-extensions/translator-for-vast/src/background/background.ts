@@ -7,7 +7,7 @@ import { catalogLanguages, parseCatalog, planRoute, type Catalog } from '../shar
 import { normalizeLanguageTag } from '../shared/languages.ts'
 import { t, uiLanguage } from '../shared/i18n.ts'
 import { LIMITS, SCOPE, errorMessage, parseContentRequest, parseUiRequest, type ContentRequest, type EngineRequest, type PageCommand, type PageState, type Reply, type UiRequest, type Unscoped } from '../shared/protocol.ts'
-import { loadSettings, siteBlocked, type Settings } from '../shared/settings.ts'
+import { loadSettings, siteBlocked, type DisplayMode, type Settings } from '../shared/settings.ts'
 
 const OFFSCREEN_URL = chrome.runtime.getURL('offscreen.html')
 const UI_PAGES = new Set([chrome.runtime.getURL('popup.html'), chrome.runtime.getURL('options.html')])
@@ -146,10 +146,9 @@ async function detect(sample: string, declared: string | null): Promise<{ langua
   return { language: page, reliable: false }
 }
 
-async function startPageTranslation(tabId: number, source: string, target: string): Promise<void> {
-  const settings = await loadSettings()
+async function startPageTranslation(tabId: number, source: string, target: string, displayMode?: DisplayMode): Promise<PageState> {
   await ensureContent(tabId)
-  await pageCommand(tabId, { type: 'page:translate', source, target, displayMode: settings.displayMode })
+  return pageCommand(tabId, { type: 'page:translate', source, target, displayMode: displayMode ?? (await loadSettings()).displayMode })
 }
 
 async function tabInfo(): Promise<unknown> {
@@ -187,8 +186,7 @@ async function handleUi(request: UiRequest): Promise<unknown> {
     case 'ui:translate': {
       const tab = await chrome.tabs.get(request.tabId)
       if (!webPage(tab.url)) throw new ReplyError(t('pageUnsupported'))
-      await startPageTranslation(request.tabId, request.source, request.target)
-      return { started: true }
+      return startPageTranslation(request.tabId, request.source, request.target, request.displayMode)
     }
     case 'ui:restore':
       return pageCommand(request.tabId, { type: 'page:restore' })
@@ -198,6 +196,8 @@ async function handleUi(request: UiRequest): Promise<unknown> {
       return engine({ type: 'engine:download', source: request.source, target: request.target })
     case 'ui:cancel-download':
       return engine({ type: 'engine:cancel-download', pairKey: request.pairKey }, false).catch(() => ({ cancelled: false }))
+    case 'ui:cancel-route-download':
+      return engine({ type: 'engine:cancel-route-download', source: request.source, target: request.target }, false)
     case 'ui:models':
       return engine({ type: 'engine:models' })
     case 'ui:delete-model':
@@ -230,6 +230,8 @@ async function handleContent(request: ContentRequest, sender: chrome.runtime.Mes
       return engine({ type: 'engine:route', source: request.source, target: request.target })
     case 'content:download':
       return engine({ type: 'engine:download', source: request.source, target: request.target })
+    case 'content:cancel-route-download':
+      return engine({ type: 'engine:cancel-route-download', source: request.source, target: request.target }, false)
     case 'content:state':
       return { received: true }
     case 'content:open-options':
@@ -247,7 +249,8 @@ async function showSelection(tabId: number, text: string): Promise<void> {
   const settings = await loadSettings()
   const target = await defaultTarget(settings)
   await ensureContent(tabId)
-  await pageCommand(tabId, { type: 'page:selection', text: text.slice(0, LIMITS.selectionChars * 4), target, targets: catalogLanguages(await catalog()).targets })
+  const { sources, targets } = catalogLanguages(await catalog())
+  await pageCommand(tabId, { type: 'page:selection', text: text.slice(0, LIMITS.selectionChars * 4), target, sources, targets })
 }
 
 // Automatic translation runs only for languages the user listed, only on pages not excluded, and

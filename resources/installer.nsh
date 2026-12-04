@@ -47,6 +47,12 @@
 
 ; Canonical registration hooks used by package.json build.nsis.include.
 !macro customInstall
+  ${If} $installMode == "CurrentUser"
+    ExecWait '"$INSTDIR\resources\vast-agent\vast-agent.exe" --register-shell' $R0
+    ${If} $R0 != 0
+      DetailPrint "Could not register vast-agent on the user PATH (exit code $R0)."
+    ${EndIf}
+  ${EndIf}
   ; Register Vast as an available PDF viewer without taking over the user's
   ; current PDF default. OpenWithProgids is additive and UserChoice is never
   ; written by the installer.
@@ -77,6 +83,9 @@
 !macroend
 
 !macro customUnInstall
+  ${If} ${FileExists} "$INSTDIR\resources\vast-agent\vast-agent.exe"
+    ExecWait '"$INSTDIR\resources\vast-agent\vast-agent.exe" --unregister-shell' $R0
+  ${EndIf}
   ; Created by src/main/default-browser.ts when the user opens Vast's
   ; "Make default" flow. These keys advertise Vast to Windows Default Apps.
   DeleteRegValue HKCU "Software\RegisteredApplications" "Vast"

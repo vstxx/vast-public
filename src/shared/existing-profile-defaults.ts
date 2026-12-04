@@ -8,7 +8,7 @@ export function preserveExistingProfileFeatureDefaults(settings: Record<string, 
   return {
     ...settings,
     appearance: { ...appearance, cleanToolbarIcons: typeof appearance.cleanToolbarIcons === 'boolean' ? appearance.cleanToolbarIcons : false },
-    labs: Object.fromEntries(['enabled', 'avidae', 'networkDevices', 'automation', 'advancedDiagnostics', 'spoofing']
+    labs: Object.fromEntries(['enabled', 'avidae', 'networkDevices', 'automation', 'advancedDiagnostics', 'spoofing', 'agenticUse']
       .map((key) => [key, typeof labs[key] === 'boolean' ? labs[key] : false]))
   }
 }

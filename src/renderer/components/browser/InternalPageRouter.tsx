@@ -11,7 +11,6 @@ import {
   INTERNAL_PDF_VIEWER_URL,
   INTERNAL_SESSION_TIMELINE_URL,
   INTERNAL_SITE_DATA_URL,
-  INTERNAL_PASSWORDS_URL,
   INTERNAL_UNSUPPORTED_EXTENSION_STORE_URL
 } from '../../../shared/constants'
 import { featureGateForInternalUrl, getFeatureStateForGate } from '../../../shared/feature-gates'
@@ -33,7 +32,6 @@ const OnboardingPage = lazy(() => import('../onboarding/OnboardingPage').then((m
 const PdfViewerPage = lazy(() => import('../pdf/PdfViewerPage').then((module) => ({ default: module.PdfViewerPage })))
 const SessionTimelinePage = lazy(() => import('../session-timeline/SessionTimelinePage').then((module) => ({ default: module.SessionTimelinePage })))
 const SiteDataPage = lazy(() => import('../site-data/SiteDataPage').then((module) => ({ default: module.SiteDataPage })))
-const PasswordsPage = lazy(() => import('../passwords/PasswordsPage').then((module) => ({ default: module.PasswordsPage })))
 
 function InternalPageFallback(): JSX.Element {
   return (
@@ -93,8 +91,6 @@ export function InternalPageRouter({ tab }: { tab: Tab }): JSX.Element {
         <PdfViewerPage tab={tab} />
       ) : tab.url === INTERNAL_SITE_DATA_URL ? (
         <SiteDataPage />
-      ) : matchesInternalUrl(tab.url, INTERNAL_PASSWORDS_URL) ? (
-        <PasswordsPage initialSearch={new URL(tab.url).searchParams.get('site') ?? ''} />
       ) : tab.url === INTERNAL_DIAGNOSTICS_URL ? (
         <DiagnosticsPage />
       ) : matchesInternalUrl(tab.url, INTERNAL_EXTENSIONS_URL) ? (

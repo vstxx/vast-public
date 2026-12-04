@@ -6,14 +6,14 @@ import test from 'node:test'
 const root = join(import.meta.dirname, '..', '..')
 const readJson = (path: string) => JSON.parse(readFileSync(join(root, path), 'utf8'))
 
-test('approved Electron runtime and npm lock match the measured 45.3.4 vast-r2 runtime', () => {
-  const candidate = readJson('audit/evidence/vast-electron-45.3.4-vast-r2-runtime-manifest.json')
+test('approved Electron runtime and npm lock match the measured 45.5.0 vast-r1 runtime', () => {
+  const candidate = readJson('audit/evidence/vast-electron-45.5.0-vast-r1-runtime-manifest.json')
   const approved = readJson('patches/extension-compatibility-runtime.json')
   const pkg = readJson('package.json')
   const lock = readJson('package-lock.json')
 
-  assert.equal(candidate.electron.version, '45.3.4')
-  assert.equal(candidate.electron.patchsetRevision, 'electron-45.3.4-vast-r2')
+  assert.equal(candidate.electron.version, '45.5.0')
+  assert.equal(candidate.electron.patchsetRevision, 'electron-45.5.0-vast-r1')
   assert.deepEqual(approved.electron, candidate.electron)
   assert.equal(approved.ece.version, candidate.ece.version)
   assert.equal(approved.ece.patchPath, candidate.ece.patchPath)

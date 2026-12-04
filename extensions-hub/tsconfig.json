@@ -11,5 +11,5 @@
     "skipLibCheck": true,
     "resolveJsonModule": true
   },
-  "include": ["src", "tests", "worker-configuration.d.ts", "vitest.config.ts"]
+  "include": ["src", "demo", "tests", "worker-configuration.d.ts", "vitest.config.ts"]
 }

@@ -1,11 +1,12 @@
 import type { CSSProperties } from 'react'
 import type { BrowserSettings } from '../../shared/types'
 
-// DEFAULT_SETTINGS.appearance.surfaceTintColor; not imported so this module stays free of runtime imports.
-const DEFAULT_SURFACE_TINT = '#1d1127'
+// The purple surface tint that was the default until 2026-12-04. Profiles
+// still store it; it keeps rendering as neutral gray.
+const LEGACY_DEFAULT_SURFACE_TINT = '#1d1127'
 const NEUTRAL_SURFACE_TINT = '#141414'
-// DEFAULT_SETTINGS.appearance.transparency
-const DEFAULT_TRANSPARENCY = 15
+// DEFAULT_SETTINGS.appearance.transparency; not imported so this module stays free of runtime imports.
+const DEFAULT_TRANSPARENCY = 30
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))
@@ -34,15 +35,15 @@ export function appearanceStyle(settings: Pick<BrowserSettings, 'appearance' | '
   // readable. Frost (the stored glassIntensity) blurs what shows through, up
   // to 20 px, and is skipped when nothing shows through.
   const floatOpacity = 100 - transparency * 0.7
-  const surfaceTintIsDefault = appearance.surfaceTintColor.toLowerCase() === DEFAULT_SURFACE_TINT
+  const surfaceTintIsDefault = appearance.surfaceTintColor.toLowerCase() === LEGACY_DEFAULT_SURFACE_TINT
   const frost = Math.round(glass * 0.2)
 
   return {
     '--vast-accent': settings.accentColor,
     '--vast-accent-secondary': appearance.secondaryAccentColor,
     '--vast-bg-tint': appearance.backgroundTintColor,
-    // The default tint is purple; it renders as a neutral dark gray so the dark
-    // theme stays black and gray. A tint the user picks still applies.
+    // The old default tint is purple; it renders as a neutral dark gray so the
+    // dark theme stays black and gray. Any other tint applies as picked.
     '--vast-surface-tint': surfaceTintIsDefault ? NEUTRAL_SURFACE_TINT : appearance.surfaceTintColor,
     // Keep theme surface colors neutral until the user picks a custom tint.
     '--vast-surface-tint-mix': surfaceTintIsDefault ? '0%' : '22%',

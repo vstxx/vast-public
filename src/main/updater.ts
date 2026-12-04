@@ -2,15 +2,16 @@ import { app } from 'electron/main'
 import { AppImageUpdater, autoUpdater as platformUpdater, NsisUpdater, type AppUpdater } from 'electron-updater'
 import type { InstallOptions } from 'electron-updater/out/BaseUpdater'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 import { envFlag } from '../shared/build-metadata'
 import { updaterDisabledReason } from '../shared/updater-policy'
 import type { UpdaterDiagnostics, UpdaterEvent } from '../shared/types'
 import { getBuildMetadata } from './build-info'
 import { createUpdaterStateMachine, redactUpdaterError } from './updater-state'
 import { windowRegistry } from './windows/WindowRegistry'
-import { pendingUpdatePath, stagePendingUpdate, updateCacheKey, type PendingUpdate } from './updater-pending'
+import { assertUpdateProfileOutsideInstall, pendingUpdatePath, stagePendingUpdate, updateCacheKey } from './updater-pending'
+import { prepareWindowsUpdateInBackground, readPreparedWindowsUpdate, requestWindowsUpdateRestart } from './updater-startup'
 import { appImageUpdateBlocker, replaceAppImageInPlace } from './appimage-update'
 
 const updaterState = createUpdaterStateMachine()
@@ -22,7 +23,6 @@ let checkPromise: Promise<void> | undefined
 let failures = 0
 let manualQuitHandlerAdded = false
 let stagePromise: Promise<void> = Promise.resolve()
-let pendingRecord: Omit<PendingUpdate, 'attempts'> | undefined
 let diagnostics: UpdaterDiagnostics = {
   enabled: false,
   reason: 'Updater has not been initialized.',
@@ -57,11 +57,7 @@ function failed(error: unknown): void {
 // download cache, without replacing the library's transport or verification.
 async function createWindowsUpdater(): Promise<NsisUpdater> {
   const installDirectory = dirname(app.getPath('exe'))
-  const [realInstall, realProfile] = await Promise.all([realpath(installDirectory), realpath(app.getPath('userData'))])
-  const profileRelative = relative(realInstall, realProfile)
-  if (!profileRelative || (profileRelative !== '..' && !profileRelative.startsWith('..' + sep) && !isAbsolute(profileRelative))) {
-    throw new Error('Automatic installation is unsafe because the profile is inside the application directory. Move the data directory outside it first.')
-  }
+  await assertUpdateProfileOutsideInstall(app.getPath('exe'), app.getPath('userData'))
   const key = updateCacheKey(app.getPath('exe'), app.getPath('userData'))
   const source = await readFile(join(process.resourcesPath, 'app-update.yml'), 'utf8')
   const cacheName = 'vast-update-' + key
@@ -120,13 +116,13 @@ export async function setupAutoUpdater(): Promise<void> {
     }
   }
   if (!reason && process.platform === 'linux') reason = appImageUpdateBlocker(process.env.APPIMAGE)
+  const windows = process.platform === 'win32'
   const autoDownload = envFlag(process.env, 'VAST_UPDATE_AUTO_DOWNLOAD', true)
   const autoInstallOnQuit = envFlag(process.env, 'VAST_UPDATE_AUTO_INSTALL', true)
   diagnostics = {
-    enabled: !reason, reason: reason ?? 'Updates download in the background and are prepared for the next launch.',
+    enabled: !reason, reason: reason ?? 'Updates download in the background.',
     state: reason ? 'disabled' : 'checking', channel: metadata.channel, autoDownload,
-    autoInstallOnQuit: process.platform !== 'win32' && autoInstallOnQuit,
-    autoInstallOnNextStart: process.platform === 'win32' && autoInstallOnQuit
+    autoInstallOnQuit
   }
   if (reason) {
     updaterState.transition('disabled')
@@ -143,7 +139,7 @@ export async function setupAutoUpdater(): Promise<void> {
     return
   }
   updater.autoDownload = autoDownload
-  updater.autoInstallOnAppQuit = diagnostics.autoInstallOnQuit
+  updater.autoInstallOnAppQuit = !windows && autoInstallOnQuit
   updater.autoRunAppAfterInstall = false
   updater.disableWebInstaller = true
   updater.allowPrerelease = metadata.channel !== 'stable'
@@ -168,19 +164,26 @@ export async function setupAutoUpdater(): Promise<void> {
     if (diagnostics.lastEvent?.event === 'downloading' && diagnostics.lastEvent.percent === percent) return
     emit({ event: 'downloading', percent })
   })
+  const publishReady = (version: string, installOnQuit: boolean, message?: string): void => {
+    diagnostics.autoInstallOnQuit = installOnQuit
+    updaterState.transition('ready', { version })
+    if (timer) clearTimeout(timer)
+    timer = undefined
+    emit({ event: 'ready', version, autoInstallOnQuit: installOnQuit, restartOnInstall: windows, message })
+  }
   updater.on('update-downloaded', (info) => {
+    if (stopped) return
     stagePromise = (async () => {
-      if (process.platform === 'win32') {
+      let installOnQuit = autoInstallOnQuit
+      if (windows) {
         const file = info.files.find(file => new URL(file.url, 'https://update.invalid/').pathname.endsWith('.exe'))
         if (!file?.sha512 || !info.downloadedFile) throw new Error('The update has no verified installer metadata.')
-        pendingRecord = { version: info.version, executable: app.getPath('exe'), installer: info.downloadedFile, sha512: file.sha512, automatic: autoInstallOnQuit }
-        const attempts = await stagePendingUpdate(pendingRecord, app.getPath('userData'), join(process.resourcesPath, 'apply-update.ps1'))
-        diagnostics.autoInstallOnNextStart = autoInstallOnQuit && attempts < 3
+        const record = { version: info.version, executable: app.getPath('exe'), installer: info.downloadedFile, sha512: file.sha512, automatic: autoInstallOnQuit }
+        const attempts = await stagePendingUpdate(record, app.getPath('userData'))
+        installOnQuit = autoInstallOnQuit && attempts < 3
+        if (attempts < 3) prepareWindowsUpdateInBackground()
       }
-      updaterState.transition('ready', { version: info.version })
-      if (timer) clearTimeout(timer)
-      timer = undefined
-      emit({ event: 'ready', version: info.version, autoInstallOnQuit: diagnostics.autoInstallOnQuit, autoInstallOnNextStart: diagnostics.autoInstallOnNextStart })
+      publishReady(info.version, installOnQuit)
     })()
     void stagePromise.catch(failed)
   })
@@ -188,13 +191,36 @@ export async function setupAutoUpdater(): Promise<void> {
   updater.on('update-cancelled', () => {
     if (!stopped) failed(new Error('Update download was interrupted. Vast will retry automatically.'))
   })
-  if (process.platform === 'win32') {
-    const previousError = await readFile(pendingUpdatePath(app.getPath('exe'), app.getPath('userData')) + '.error', 'utf8').catch(() => '')
-    if (previousError.trim()) failed(new Error('The previous update did not finish: ' + previousError.trim()))
+  const stopChecking = (): void => {
+    stopped = true
+    if (timer) clearTimeout(timer)
+  }
+  if (windows) app.once('will-quit', stopChecking)
+  else app.once('quit', stopChecking)
+  if (windows) {
+    try {
+      const prepared = await readPreparedWindowsUpdate()
+      if (prepared && existsSync(prepared.installer)) {
+        const file = pendingUpdatePath(app.getPath('exe'), app.getPath('userData'))
+        const [previousError, deferred] = await Promise.all([
+          readFile(file + '.error', 'utf8').catch(() => ''),
+          readFile(file + '.deferred', 'utf8').catch(() => '')
+        ])
+        if (!previousError.trim()) {
+          // Out of the startup path; a finished preparation is reused at once.
+          if (prepared.attempts < 3) setTimeout(prepareWindowsUpdateInBackground, 20_000).unref()
+          publishReady(prepared.version, autoInstallOnQuit && prepared.automatic && prepared.attempts < 3,
+            deferred.trim() ? 'Installation was deferred. The downloaded update is ready to retry.' : undefined)
+          return
+        }
+        failed(new Error('The previous update did not finish: ' + previousError.trim()))
+      }
+    } catch (error) {
+      failed(error)
+    }
   }
   // Main loads this module after 2 seconds; check after another 8, outside startup.
   scheduleCheck(8_000)
-  app.once('quit', () => { stopped = true; if (timer) clearTimeout(timer) })
 }
 
 export function checkForUpdates(): Promise<void> {
@@ -226,9 +252,8 @@ export async function applyUpdateNow(): Promise<void> {
   if (!diagnostics.enabled || !updater) throw new Error(diagnostics.reason)
   await stagePromise
   updaterState.assertInstallAllowed()
-  if (process.platform === 'win32' && pendingRecord) {
-    pendingRecord.automatic = true
-    await stagePendingUpdate(pendingRecord, app.getPath('userData'), join(process.resourcesPath, 'apply-update.ps1'), true)
+  if (process.platform === 'win32') {
+    requestWindowsUpdateRestart()
     app.quit()
     return
   }

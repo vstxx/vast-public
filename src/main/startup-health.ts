@@ -20,6 +20,8 @@ export interface StartupRecoveryInfo {
   safeStartup: boolean
   consecutiveFailedStartups: number
   recoverySnapshotPath?: string
+  /** False when the previous run crashed or was killed instead of quitting. */
+  previousExitClean?: boolean
 }
 
 const sessionKeys = [
@@ -79,7 +81,9 @@ export class StartupHealthTracker {
       ...(previous?.recoverySnapshotPath ? { recoverySnapshotPath: previous.recoverySnapshotPath } : {})
     }
     await atomicWriteJson(this.statePath, this.state)
-    return this.info()
+    // No earlier state (first run, unreadable file) counts as clean: there is
+    // nothing a crash could have left behind that we know of.
+    return { ...this.info(), previousExitClean: !previous || previous.phase === 'clean-exit' }
   }
 
   async preserveRecoverySnapshot(data: PersistedData): Promise<string | undefined> {
@@ -126,6 +130,16 @@ export class StartupHealthTracker {
       updatedAt: Date.now()
     }
     await atomicWriteJson(this.statePath, this.state)
+  }
+
+  /**
+   * Undoes markCleanExit when shutdown work it depends on (Clear on exit) did
+   * not finish, so the next start treats the run as interrupted. Only the
+   * exit flag changes: a normal start does not count as a failed start.
+   */
+  async markUncleanExit(): Promise<void> {
+    if (!this.state || this.state.phase !== 'clean-exit') return
+    await this.transition('stable')
   }
 
   info(): StartupRecoveryInfo {

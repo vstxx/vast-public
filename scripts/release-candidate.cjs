@@ -42,7 +42,7 @@ function validateManifest(value) {
 function inventory(directory, info) {
   const paths = candidatePaths(info.version, info.unsigned)
   // These are generated for local tooling/the ZIP, never public assets.
-  const intermediates = new Set(['Updater/updater.config.json', 'Updater/README.md', 'Updater/VastUpdater.ps1', 'Updater/update-manifest.sample.json', 'Docs/technical-update-notes.md', 'Docs/updater-runbook.md'])
+  const intermediates = new Set(['Updater/updater.config.json', 'Updater/README.md', 'Updater/vast-updater.exe', 'Updater/update-manifest.sample.json', 'Docs/technical-update-notes.md', 'Docs/updater-runbook.md'])
   function scan(relative) {
     for (const entry of fs.readdirSync(path.join(directory, relative), { withFileTypes: true })) {
       const name = `${relative}/${entry.name}`

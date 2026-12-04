@@ -137,17 +137,23 @@ async function apply(dryRun = false) {
       copyFileSync(config, join(backupRoot, `data-root-${new Date().toISOString().replace(/[:.]/g, '-')}.json`))
     }
   }
+  // The verified payload's own updater applies it.
   const args = [
-    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(root, 'resources', 'updater', 'VastUpdater.ps1'),
-    '-InstallPath', install, '-PayloadPath', payloadPath, '-UserDataRoot', profile,
+    'update', '-InstallPath', install, '-PayloadPath', payloadPath, '-UserDataRoot', profile,
     '-BackupRoot', backupRoot, '-TargetVersion', version, '-TargetChannel', 'alpha', '-NonInteractive'
   ]
   if (dryRun) args.push('-DryRun')
-  run('powershell.exe', args)
+  run(payloadUpdater(), args)
+}
+
+function payloadUpdater() {
+  const updater = join(payloadPath, 'resources', 'vast-updater', 'vast-updater.exe')
+  if (!existsSync(updater)) throw new Error('The local alpha payload has no vast-updater.exe.')
+  return updater
 }
 
 // A self-contained updater for another Windows machine: the verified payload, the
-// standard VastUpdater (which finds that machine's install and profile itself),
+// standard updater (which finds that machine's install and profile itself),
 // and a double-click Update.cmd. Nothing is signed or published.
 async function bundle() {
   if (process.platform !== 'win32') throw new Error('The local updater bundle is Windows only.')
@@ -159,7 +165,7 @@ async function bundle() {
   rmSync(zip, { force: true })
   mkdirSync(stage, { recursive: true })
   cpSync(payloadPath, join(stage, 'win-unpacked'), { recursive: true })
-  copyFileSync(join(root, 'resources', 'updater', 'VastUpdater.ps1'), join(stage, 'VastUpdater.ps1'))
+  copyFileSync(payloadUpdater(), join(stage, 'vast-updater.exe'))
   const config = JSON.parse(readFileSync(join(root, 'resources', 'updater', 'updater.config.json'), 'utf8').replace(/^﻿/, ''))
   writeFileSync(join(stage, 'updater.config.json'), `${JSON.stringify({ ...config, targetVersion: version, payloadPath: 'win-unpacked' }, null, 2)}\n`)
   const label = channel === 'dev' ? 'Dev' : 'Alpha'
@@ -172,7 +178,7 @@ async function bundle() {
     'pause',
     // Files extracted from a downloaded zip carry Mark-of-the-Web; clear it so the updater and Vast run.
     'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -LiteralPath \'%~dp0.\' -Recurse -File | Unblock-File"',
-    `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0VastUpdater.ps1" -PayloadPath "%~dp0win-unpacked" -TargetVersion ${version} -TargetChannel ${channel}`,
+    `"%~dp0vast-updater.exe" update -PayloadPath "%~dp0win-unpacked" -TargetVersion ${version} -TargetChannel ${channel}`,
     'echo.',
     'pause',
     ''

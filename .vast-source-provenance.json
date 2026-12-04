@@ -1,9 +1,9 @@
 {
   "schema": 2,
-  "version": "1.1.0",
-  "sourceCommit": "e1d3560c34ad6924243d090f6c5d913b2d008875",
+  "version": "1.2.4",
+  "sourceCommit": "33fdf186403b8720a4d6043420aec92e6adf8b3e",
   "worktreePreview": false,
-  "exportedAt": "2026-11-29T21:12:23.086Z",
+  "exportedAt": "2026-12-04T08:55:27.382Z",
   "exclusions": [
     "/^audit\\//",
     "/^docs\\/PRODUCTION_CORRECTNESS_AUDIT\\.md$/",

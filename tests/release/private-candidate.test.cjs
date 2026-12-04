@@ -184,7 +184,9 @@ test('workflow needs no Actions artifacts, never rebuilds on resume and cleans u
   assert.ok(verify < reconstruct && reconstruct < packageGate)
   const cleanup = steps.findIndex(step => step.run === 'node scripts/private-release-candidate.cjs cleanup')
   assert.equal(steps[cleanup].if, 'inputs.publish')
-  assert.equal(steps[cleanup - 1].run, 'npm run release:verify:published')
+  // Public verification: the production URLs, then that the release is immutable.
+  assert.equal(steps[cleanup - 2].run, 'npm run release:verify:published')
+  assert.equal(steps[cleanup - 1].run, 'node scripts/immutable-release-guard.cjs release')
   assert.ok(steps.findIndex(step => (step.run || '').includes('publish-source-snapshot')) > packageGate)
 })
 

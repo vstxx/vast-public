@@ -31,8 +31,6 @@ import { ContextMenu } from '../components/ui/ContextMenu'
 import { ActionPromptModal, NotificationsOverlay } from '../components/ui/NotificationsOverlay'
 import { ExclusiveAccessBubble } from '../components/browser/ExclusiveAccessBubble'
 import { PasswordDialogs } from '../components/passwords/PasswordDialogs'
-import { usePasswordUi } from '../lib/password-ui'
-import { PasswordSuggestions } from '../components/passwords/PasswordSuggestions'
 import { LocalErrorBoundary } from '../components/ui/LocalErrorBoundary'
 import { PromptDialog } from '../components/ui/PromptDialog'
 import { WindowControls } from '../components/window/WindowControls'
@@ -73,11 +71,11 @@ const PuristChrome = lazy(loadPuristChrome)
 // Preloaded while idle after startup so the first open renders without a
 // Suspense fallback (React 19 holds a fallback's reveal for up to 300 ms).
 const settingsModal = preloadable(() => import('../components/settings/SettingsModal').then((module) => ({ default: module.SettingsModal })))
+const AgentControls = lazy(() => import('./AgentControls').then((module) => ({ default: module.AgentControls })))
 const sidePanel = preloadable(() => import('../components/side-panel/SidePanel').then((module) => ({ default: module.SidePanel })))
 const SettingsModal = settingsModal.Component
 const SidePanel = sidePanel.Component
 // Loaded the first time a save offer opens: it is not needed to start Vast.
-const PasswordSaveBubble = lazy(() => import('../components/passwords/PasswordSaveBubble').then((module) => ({ default: module.PasswordSaveBubble })))
 const SmartUnloadPanel = lazy(() => import('../components/browser/SmartUnloadPanel').then((module) => ({ default: module.SmartUnloadPanel })))
 const RelayNoticeOverlay = lazy(() => import('../components/relay/RelayNoticeOverlay').then((module) => ({ default: module.RelayNoticeOverlay })))
 
@@ -170,6 +168,7 @@ function buildDetachedTabData(data: PersistedData, detachedTab: DetachedTabPaylo
         color: data.settings.accentColor,
         order: 0,
         activeTabId: tabId,
+        historyPolicy: { mode: 'off' },
         createdAt: now,
         updatedAt: now
       }
@@ -205,6 +204,7 @@ function buildDetachedTabData(data: PersistedData, detachedTab: DetachedTabPaylo
         createdAt: now
       }
     ],
+    history: [],
     recentlyClosedTabs: [],
     sessionSnapshots: [],
     settings: {
@@ -229,6 +229,8 @@ export function App(): JSX.Element {
   const [htmlFullscreenSession, setHtmlFullscreenSession] = useState<{ tabId: ID; webContentsId: number } | null>(null)
   const [windowFullscreen, setWindowFullscreen] = useState(false)
   const hydrated = useBrowserStore((state) => state.hydrated)
+  const agenticUse = useBrowserStore((state) => state.agentRuntimeEnabled ?? state.settings.labs.agenticUse)
+  useEffect(() => window.vast.agent.onEnabled((enabled) => useBrowserStore.setState({ agentRuntimeEnabled: enabled })), [])
   const focusMode = useBrowserStore((state) => state.focusMode)
   const accentColor = useBrowserStore((state) => state.settings.accentColor)
   const animations = useBrowserStore((state) => state.settings.animations)
@@ -362,11 +364,15 @@ export function App(): JSX.Element {
     )
   }
 
-  const dismissToast = (id: string): void => {
+  // Stable, and a no-op when the toast is not shown: every successful save
+  // dismisses the autosave-failure toast, and the save callbacks below depend
+  // on this. A new identity per render re-ran the autosave effect, whose
+  // cleanup saves, which re-rendered: a save/render loop at idle (1.1.0).
+  const dismissToast = useCallback((id: string): void => {
     window.clearTimeout(toastTimersRef.current[id])
     delete toastTimersRef.current[id]
-    startTransition(() => setToasts((current) => current.filter((toast) => toast.id !== id)))
-  }
+    startTransition(() => setToasts((current) => current.some((toast) => toast.id === id) ? current.filter((toast) => toast.id !== id) : current))
+  }, [])
   const dismissToastRef = useRef(dismissToast)
   dismissToastRef.current = dismissToast
 
@@ -556,7 +562,8 @@ export function App(): JSX.Element {
     let deferredFrame = 0
     // Both requests leave together; the status is only needed once data arrives.
     const cwsNavigationStatus = window.vast.app.cwsNavigationStatus().catch(() => ({ enabled: false }))
-    void loadProfile(true).then(async (data) => {
+    const startupProfile = detachedWindow ? loadProfile(true, true) : loadProfile(true)
+    void startupProfile.then(async (data) => {
         if (cancelled) return
         const cwsNavigation = await cwsNavigationStatus
         if (cancelled) return
@@ -724,7 +731,10 @@ export function App(): JSX.Element {
     })
 
     const unsubscribePrompts = window.vast.ui.onPrompt((prompt) => {
-      startTransition(() => setUiPromptQueue((queue) => [...queue, prompt]))
+      const enqueue = () => setUiPromptQueue((queue) =>
+        queue.some((item) => item.id === prompt.id) ? queue : [...queue, prompt])
+      if (prompt.requiresExplicitAction) enqueue()
+      else startTransition(enqueue)
     })
     // "Leave site?" was answered for a tab: repeat what was held, or show the
     // page's real URL again after Stay.
@@ -759,6 +769,9 @@ export function App(): JSX.Element {
 
     const unsubscribeSitePermissions = window.vast.storage.onSitePermissionsChanged((sitePermissions) => {
       useBrowserStore.getState().updateSettings({ security: { sitePermissions } })
+    })
+    const unsubscribeHistoryPolicy = window.vast.storage.onWorkspaceHistoryPolicyChanged((workspaceId, policy) => {
+      useBrowserStore.getState().syncWorkspaceHistoryPolicy(workspaceId, policy)
     })
 
     const unsubscribeExternalProtocols = window.vast.browser.onExternalProtocolRequest((request) => {
@@ -818,11 +831,13 @@ export function App(): JSX.Element {
           id: 'vast-update-ready',
           tone: 'success',
           title: `Vast v${payload.version ?? ''} ready to install`,
-          message: payload.autoInstallOnNextStart ? 'Downloaded and verified. Vast will apply the update before opening on your next launch.' : payload.autoInstallOnQuit ? 'The update has been downloaded and verified. It will install after Vast closes.' : 'Downloaded and verified. Choose Close and update to enable installation on your next launch.',
+          message: payload.message ?? (payload.autoInstallOnQuit
+            ? 'The update will install after Vast closes.'
+            : 'The update has been downloaded and is ready to install.'),
           durationMs: 0,
           actions: [
             {
-              label: 'Close and update',
+              label: payload.restartOnInstall ? 'Restart and update' : 'Close and update',
               action: () => {
                 void window.vast.updater.install().then((result) => {
                   if (result.ok) return
@@ -871,6 +886,7 @@ export function App(): JSX.Element {
       unsubscribePromptCancels()
       unsubscribeUnloadDecisions()
       unsubscribeSitePermissions()
+      unsubscribeHistoryPolicy()
       unsubscribeExternalProtocols()
       unsubscribeHtmlFullscreen()
       updaterMounted = false
@@ -878,19 +894,20 @@ export function App(): JSX.Element {
     }
   }, [])
 
-  useEffect(
-    () =>
-      window.vast.browser.onOpenTabRequest((request) => {
-        handleBrowserTabOpenRequest(request, {
-          getTabIdForWebContents: (webContentsId) => stageRef.current?.getTabIdForWebContents(webContentsId),
-          getTabModel: () => useBrowserStore.getState(),
-          isSafeUrl: isSafeLoadUrl,
-          routeUrl: routeTopLevelNavigationUrl,
-          titleForUrl: titleFromUrl
-        })
-      }),
-    []
-  )
+  useEffect(() => {
+    // The preload buffers external launches until hydration can no longer
+    // overwrite the tabs they open, including links queued during an update.
+    if (!hydrated) return
+    return window.vast.browser.onOpenTabRequest((request) => {
+      handleBrowserTabOpenRequest(request, {
+        getTabIdForWebContents: (webContentsId) => stageRef.current?.getTabIdForWebContents(webContentsId),
+        getTabModel: () => useBrowserStore.getState(),
+        isSafeUrl: isSafeLoadUrl,
+        routeUrl: routeTopLevelNavigationUrl,
+        titleForUrl: titleFromUrl
+      })
+    })
+  }, [hydrated])
 
   const runtime = useMemo<BrowserRuntime>(() => {
     const activeWebview = (): Electron.WebviewTag | undefined => {
@@ -1421,6 +1438,7 @@ export function App(): JSX.Element {
             if (Date.now() - runState.startedAt > 30_000) throw new Error(`Timed out before step ${index + 1} (30 second limit).`)
             const action = macro.actions[index]
             try {
+              options.beforeStep?.()
               await executeMacroAction(action)
             } catch (error) {
               throw new Error(`Step ${index + 1} (${action.type}) failed: ${error instanceof Error ? error.message : String(error)}`)
@@ -1484,7 +1502,9 @@ export function App(): JSX.Element {
   // activeTabId re-renders this when the person switches tabs.
   void activeTabId
   const visibleGuestId = runtime.getActiveWebContentsId()
-  const activeUiPrompt = uiPromptQueue.find((item) => item.sourceWebContentsId === undefined || item.sourceWebContentsId === visibleGuestId) ?? null
+  const activeUiPrompt = uiPromptQueue.find((item) => item.requiresExplicitAction)
+    ?? uiPromptQueue.find((item) => item.sourceWebContentsId === undefined || item.sourceWebContentsId === visibleGuestId)
+    ?? null
 
   useEffect(() => {
     let lastAppliedKey = ''
@@ -1764,6 +1784,7 @@ export function App(): JSX.Element {
           {showHorizontalChrome && <HorizontalChrome />}
           {showPuristChrome && <Suspense fallback={null}><PuristChrome /></Suspense>}
           {!focusMode && !browserChromeHidden && layoutMode === 'vertical' && <AddressBar compact />}
+          {agenticUse && <Suspense fallback={null}><AgentControls stage={stageRef} /></Suspense>}
           <div className={`browser-stage-shell relative flex min-h-0 flex-1 ${htmlFullscreenSession ? 'is-html-fullscreen' : ''}`}>
             {!htmlFullscreenSession && <FindBar />}
             <LocalErrorBoundary name="Browser content">
@@ -1802,7 +1823,7 @@ export function App(): JSX.Element {
           {settingsPresence.mounted && (
             <PresenceContext.Provider value={settingsPresence}>
               <LocalErrorBoundary name="Settings" overlay onDismiss={() => useBrowserStore.getState().setSettingsOpen(false)}>
-                <SettingsModal />
+                <SettingsModal detachedWindow={detachedWindow} />
               </LocalErrorBoundary>
             </PresenceContext.Provider>
           )}
@@ -1815,8 +1836,6 @@ export function App(): JSX.Element {
             time out unanswered. */}
         <ActionPromptModal prompt={activeUiPrompt} onResolve={(actionId, value) => activeUiPrompt && resolveUiPrompt(activeUiPrompt, actionId, value)} />
         <ExclusiveAccessBubble />
-        {!htmlFullscreenSession && <PasswordSuggestions />}
-        {!htmlFullscreenSession && <PasswordSaveBubbleHost />}
         <PasswordDialogs />
         {!htmlFullscreenSession && <Suspense fallback={null}><RelayNoticeOverlay /></Suspense>}
       </div>
@@ -1824,8 +1843,3 @@ export function App(): JSX.Element {
   )
 }
 
-function PasswordSaveBubbleHost(): JSX.Element | null {
-  const { openOfferId } = usePasswordUi()
-  if (!openOfferId) return null
-  return <Suspense fallback={null}><PasswordSaveBubble /></Suspense>
-}

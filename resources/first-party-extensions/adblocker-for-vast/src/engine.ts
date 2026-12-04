@@ -14,7 +14,7 @@ export async function initialize(input: { settings: Settings; lists: Record<stri
   const started = performance.now(), settings = validateSettings(input.settings)
   const selected = LISTS.filter(list => settings.lists.includes(list.id) && (list.category !== 'ads' || settings.blockAds) && (list.category !== 'trackers' || settings.blockTrackers))
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([
-    '2.18.2-vext-1.1.0-domain-1', input.resources, settings.customFilters,
+    '2.20.3-vext-1.1.1-domain-1', input.resources, settings.customFilters,
     selected.map(list => [list.id, list.trusted, input.lists[list.id].text])
   ])))
   const fingerprint = [...new Uint8Array(digest)].map(value => value.toString(16).padStart(2, '0')).join('')

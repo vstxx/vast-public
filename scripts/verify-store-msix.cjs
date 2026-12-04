@@ -121,7 +121,7 @@ try {
   }
   const files = allFiles(unpackRoot)
   const forbidden = files.map((path) => relative(unpackRoot, path).replace(/\\/g, '/')).filter((path) =>
-    /(?:^|\/)(?:VastUpdater(?:[-.]|$)|apply-update\.ps1$|app-update\.ya?ml$|latest(?:-beta)?\.ya?ml$|\.env(?:\.|$)|secrets?(?:\/|$))|\.(?:pfx|p12|pem|key|pk8|p8)$/i.test(path)
+    /(?:^|\/)(?:VastUpdater(?:[-.]|$)|vast-updater(?:[/.]|$)|apply-update\.ps1$|app-update\.ya?ml$|latest(?:-beta)?\.ya?ml$|\.env(?:\.|$)|secrets?(?:\/|$))|\.(?:pfx|p12|pem|key|pk8|p8)$/i.test(path)
   )
   if (forbidden.length) throw new Error(`MSIX contains forbidden updater or secret material: ${forbidden.join(', ')}`)
 

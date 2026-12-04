@@ -58,10 +58,11 @@ export function selectHistoryIds(history: readonly HistoryEntry[], selection: Hi
 export function mergeRestoredHistory(current: readonly HistoryEntry[], restored: readonly HistoryEntry[], limit = 1000): HistoryEntry[] {
   const byUrl = new Map<string, HistoryEntry>()
   for (const entry of [...restored, ...current]) {
-    const existing = byUrl.get(entry.url)
-    if (!existing) byUrl.set(entry.url, entry)
+    const key = JSON.stringify([entry.workspaceId, entry.url])
+    const existing = byUrl.get(key)
+    if (!existing) byUrl.set(key, entry)
     else if (entry.lastVisitedAt > existing.lastVisitedAt) {
-      byUrl.set(entry.url, { ...entry, visitCount: Math.max(entry.visitCount, existing.visitCount) })
+      byUrl.set(key, { ...entry, visitCount: Math.max(entry.visitCount, existing.visitCount) })
     }
   }
   return [...byUrl.values()].sort((left, right) => right.lastVisitedAt - left.lastVisitedAt).slice(0, limit)

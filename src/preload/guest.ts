@@ -2,7 +2,6 @@ import { contextBridge, ipcRenderer, webFrame } from 'electron/renderer'
 import { installDocumentSpoofing } from '../shared/spoofing'
 import { PERMISSION_STATE_EVENT_PREFIX, installPermissionStateBridge } from '../shared/permission-prompt-state'
 import { GUEST_DOCUMENT_START_CHANNEL, type GuestDocumentStartRequest, type GuestDocumentStartResponse } from '../shared/guest-document-start'
-import { installPasswordForms } from './password-forms'
 import { CAPTURE_STOP_EVENT, allCaptureStateEventNames, installCaptureTracker, parseCaptureStateEvent } from '../shared/capture-tracker'
 
 // One synchronous round trip before page scripts run (it used to be three).
@@ -192,5 +191,3 @@ if (document.readyState === 'loading') {
   queueScrollBoundary()
 }
 
-// Saved passwords: login fields, filling and offers to save (main frame only).
-if (process.isMainFrame) installPasswordForms()

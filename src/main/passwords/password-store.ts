@@ -2,27 +2,35 @@ import { randomUUID } from 'node:crypto'
 import { readFile, rename } from 'node:fs/promises'
 import { atomicWriteJson } from '../atomic-file'
 import { SerializedTaskQueue } from '../serialized-task-queue'
-import { canonicalCredentialUsername, resolveCredentialMatch } from '../../shared/passwords/credential-matching'
-import { isWeakPassword } from '../../shared/passwords/password-generator'
-import type { PasswordImportResult, PasswordInsights, SavedPassword, SavedPasswordKind } from '../../shared/passwords/types'
-import { matchOrigins, signonOrigin, type RegistrableDomain } from './password-origin'
+import type { LegacyWebsitePassword, SavedSiteSignIn } from '../../shared/passwords/types'
+import { signonOrigin } from './password-origin'
 
-// Saved logins, encrypted with the operating system's key (DPAPI on Windows,
-// the Secret Service or KWallet on Linux) through Electron safeStorage. The
-// username, password and note are encrypted; the origin and timestamps stay
-// readable so the file can be inspected and matched without decrypting.
+// Saved site sign-ins: the username and password typed into Vast's own
+// sign-in dialog when a site asks for them natively (HTTP Basic or Digest
+// authentication). Nothing typed into a web page is ever stored here.
+//
+// Encrypted with the operating system's key (DPAPI on Windows, the Secret
+// Service or KWallet on Linux) through Electron safeStorage. The username and
+// password are encrypted; the origin, realm and timestamps stay readable so
+// the file can be inspected and matched without decrypting.
+//
+// Vast 1.1.0 also saved website form logins in this file ("form" entries).
+// Vast no longer saves or fills those; they stay on disk untouched until the
+// person exports or deletes them from Settings, so nobody loses a password
+// they kept only here.
 
 export const PASSWORDS_FILE_NAME = 'passwords.json'
 const MAX_ITEMS = 10_000
-const MAX_NEVER_SAVED = 2_000
 const MAX_USERNAME = 1_024
 const MAX_PASSWORD = 4_096
-const MAX_NOTE = 4_096
+const MAX_REALM = 1_024
+
+type StoredKind = 'http-auth' | 'form'
 
 interface StoredPassword {
   id: string
   origin: string
-  kind: SavedPasswordKind
+  kind: StoredKind
   realm?: string
   username: string
   password: string
@@ -36,28 +44,18 @@ interface StoredPassword {
 interface PasswordFile {
   schemaVersion: 1
   items: StoredPassword[]
+  /** Kept as read so a downgrade to 1.1.0 finds the file it wrote; never used. */
   neverSaved: string[]
 }
 
-export interface CredentialInput {
+export interface SiteSignInInput {
   origin: string
-  kind?: SavedPasswordKind
   realm?: string
   username: string
   password: string
-  note?: string
 }
 
-export interface MatchingLogin {
-  id: string
-  origin: string
-  username: string
-  match: 'exact' | 'related'
-  lastUsedAt?: number
-  timesUsed: number
-}
-
-export type SaveResult = { action: 'saved' | 'updated' | 'unchanged'; id: string } | { action: 'ignored' }
+export type RememberResult = 'saved' | 'updated' | 'unchanged'
 
 export interface EncryptionStatus {
   available: boolean
@@ -103,7 +101,7 @@ function sanitizeStored(value: unknown): StoredPassword | undefined {
     id,
     origin,
     kind,
-    realm: text(item.realm, 1_024),
+    realm: text(item.realm, MAX_REALM),
     username,
     password,
     note: text(item.note, 16_384),
@@ -118,19 +116,19 @@ function emptyFile(): PasswordFile {
   return { schemaVersion: 1, items: [], neverSaved: [] }
 }
 
-function validateCredential(input: CredentialInput): { origin: string; username: string; password: string; note?: string; kind: SavedPasswordKind; realm?: string } {
+function validateSignIn(input: SiteSignInInput): { origin: string; realm: string; username: string; password: string } {
   const origin = signonOrigin(input.origin)
-  if (!origin) throw new Error('Passwords can only be saved for http and https sites.')
+  if (!origin) throw new Error('Sign-ins can only be saved for http and https sites.')
+  const realm = text(input.realm ?? '', MAX_REALM)
+  if (realm === undefined) throw new Error('The realm is too long.')
   const username = text(input.username, MAX_USERNAME)
   if (username === undefined) throw new Error('The username is too long.')
   const password = text(input.password, MAX_PASSWORD)
   if (!password) throw new Error('The password is empty or too long.')
-  const note = input.note === undefined ? undefined : text(input.note, MAX_NOTE)
-  if (input.note !== undefined && note === undefined) throw new Error('The note is too long.')
-  const kind = input.kind === 'http-auth' ? 'http-auth' : 'form'
-  const realm = kind === 'http-auth' ? text(input.realm ?? '', 1_024) : undefined
-  return { origin, username: username.trim(), password, note: note || undefined, kind, realm }
+  return { origin, realm, username: username.trim(), password }
 }
+
+const sameRealm = (item: StoredPassword, realm: string | undefined): boolean => (item.realm ?? '') === (realm ?? '')
 
 export class PasswordStore {
   private file?: PasswordFile
@@ -138,24 +136,18 @@ export class PasswordStore {
   private readonly queue = new SerializedTaskQueue()
   private readonly listeners = new Set<() => void>()
 
-  private readonly crypto: PasswordCrypto
-  /** The passwords file (passwords.json in the profile). */
-  private readonly path: string
-  private readonly registrableDomain: RegistrableDomain
-  private readonly now: () => number
-
-  constructor(crypto: PasswordCrypto, path: string, registrableDomain: RegistrableDomain, now: () => number = Date.now) {
-    this.crypto = crypto
-    this.path = path
-    this.registrableDomain = registrableDomain
-    this.now = now
-  }
+  constructor(
+    private readonly crypto: PasswordCrypto,
+    /** The passwords file (passwords.json in the profile). */
+    private readonly path: string,
+    private readonly now: () => number = Date.now
+  ) {}
 
   status(): EncryptionStatus {
     return encryptionStatus(this.crypto)
   }
 
-  /** Notified after every change, so open manager pages refresh. */
+  /** Notified after every change, so open Settings pages refresh. */
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
@@ -177,9 +169,7 @@ export class PasswordStore {
         return {
           schemaVersion: 1,
           items: parsed.items.map(sanitizeStored).filter((item): item is StoredPassword => Boolean(item)).slice(0, MAX_ITEMS),
-          neverSaved: Array.isArray(parsed.neverSaved)
-            ? parsed.neverSaved.map((origin) => typeof origin === 'string' ? signonOrigin(origin) : undefined).filter((origin): origin is string => Boolean(origin)).slice(0, MAX_NEVER_SAVED)
-            : []
+          neverSaved: Array.isArray(parsed.neverSaved) ? parsed.neverSaved.filter((origin): origin is string => typeof origin === 'string' && origin.length <= 2_048).slice(0, 2_000) : []
         }
       } catch {
         // Keep an unreadable file aside instead of overwriting it.
@@ -221,201 +211,101 @@ export class PasswordStore {
     }
   }
 
-  private publicItem(item: StoredPassword): SavedPassword {
+  private publicItem(item: StoredPassword): SavedSiteSignIn {
     return {
       id: item.id,
       origin: item.origin,
-      kind: item.kind,
-      realm: item.realm,
+      ...(item.realm ? { realm: item.realm } : {}),
       username: this.decryptOrEmpty(item.username),
-      note: item.note ? this.decryptOrEmpty(item.note) || undefined : undefined,
       createdAt: item.createdAt,
       updatedAt: item.updatedAt,
-      lastUsedAt: item.lastUsedAt,
-      timesUsed: item.timesUsed
+      ...(item.lastUsedAt !== undefined ? { lastUsedAt: item.lastUsedAt } : {})
     }
   }
 
-  async list(): Promise<SavedPassword[]> {
+  /** Saved site sign-ins, for the list in Settings. Passwords stay in main. */
+  async list(): Promise<SavedSiteSignIn[]> {
     const file = await this.load()
-    return file.items.map((item) => this.publicItem(item)).sort((left, right) => left.origin.localeCompare(right.origin) || left.username.localeCompare(right.username))
+    return file.items
+      .filter((item) => item.kind === 'http-auth')
+      .map((item) => this.publicItem(item))
+      .sort((left, right) => left.origin.localeCompare(right.origin) || (left.realm ?? '').localeCompare(right.realm ?? '') || left.username.localeCompare(right.username))
   }
 
-  async neverSaved(): Promise<string[]> {
-    return [...(await this.load()).neverSaved].sort()
-  }
-
-  async isNeverSaved(origin: string): Promise<boolean> {
+  /** The sign-in saved for exactly this origin and realm, to prefill the dialog. */
+  async find(origin: string, realm: string | undefined): Promise<{ id: string; username: string; password: string } | undefined> {
     const normalized = signonOrigin(origin)
-    return Boolean(normalized && (await this.load()).neverSaved.includes(normalized))
-  }
-
-  /** Decrypts one password; callers decide whether the person may see it. */
-  async password(id: string): Promise<string | undefined> {
-    const item = (await this.load()).items.find((candidate) => candidate.id === id)
+    if (!normalized) return undefined
+    const file = await this.load()
+    const item = file.items
+      .filter((candidate) => candidate.kind === 'http-auth' && candidate.origin === normalized && sameRealm(candidate, realm))
+      .sort((left, right) => (right.lastUsedAt ?? right.updatedAt) - (left.lastUsedAt ?? left.updatedAt))[0]
     if (!item) return undefined
     this.requireEncryption()
-    return this.crypto.decrypt(item.password)
+    return { id: item.id, username: this.decryptOrEmpty(item.username), password: this.crypto.decrypt(item.password) }
   }
 
-  async entry(id: string): Promise<SavedPassword | undefined> {
-    const item = (await this.load()).items.find((candidate) => candidate.id === id)
+  async entry(id: string): Promise<SavedSiteSignIn | undefined> {
+    const item = (await this.load()).items.find((candidate) => candidate.id === id && candidate.kind === 'http-auth')
     return item ? this.publicItem(item) : undefined
   }
 
-  /** Logins that may be offered on a page: same origin first, then related sites. */
-  async matching(pageUrl: string, kind: SavedPasswordKind = 'form', realm?: string): Promise<MatchingLogin[]> {
-    const pageOrigin = signonOrigin(pageUrl)
-    if (!pageOrigin) return []
-    const file = await this.load()
-    const matches: MatchingLogin[] = []
-    for (const item of file.items) {
-      if (item.kind !== kind) continue
-      if (kind === 'http-auth' && (item.origin !== pageOrigin || (item.realm ?? '') !== (realm ?? ''))) continue
-      const match = kind === 'http-auth' ? 'exact' : matchOrigins(item.origin, pageOrigin, this.registrableDomain)
-      if (!match) continue
-      matches.push({ id: item.id, origin: item.origin, username: this.decryptOrEmpty(item.username), match, lastUsedAt: item.lastUsedAt, timesUsed: item.timesUsed })
-    }
-    return matches.sort((left, right) =>
-      (left.match === right.match ? 0 : left.match === 'exact' ? -1 : 1) ||
-      (right.lastUsedAt ?? 0) - (left.lastUsedAt ?? 0) ||
-      left.username.localeCompare(right.username))
-  }
-
-  /** What saving a submitted login would do, without saving it. */
-  async plan(input: CredentialInput, previousPassword?: string): Promise<SaveResult> {
-    const credential = validateCredential(input)
-    const file = await this.load()
-    const records = file.items
-      .filter((item) => item.kind === credential.kind && item.origin === credential.origin && (item.realm ?? '') === (credential.realm ?? ''))
-      .map((item) => ({ id: item.id, origin: item.origin, username: this.decryptOrEmpty(item.username), password: this.decryptOrEmpty(item.password), updatedAt: item.updatedAt, lastUsedAt: item.lastUsedAt }))
-    const plan = resolveCredentialMatch({
-      origin: credential.origin,
-      username: credential.username,
-      password: credential.password,
-      kind: previousPassword ? 'change-password' : 'login',
-      currentPassword: previousPassword
-    }, records)
-    if (plan.action === 'ignore') return { action: 'ignored' }
-    if (plan.action === 'save') return { action: 'saved', id: '' }
-    return { action: plan.action === 'update' ? 'updated' : 'unchanged', id: plan.recordId }
-  }
-
-  /** Saves a login captured from a page or added by hand, merging with an existing account. */
-  save(input: CredentialInput, previousPassword?: string): Promise<SaveResult> {
+  /**
+   * Remembers a sign-in that worked. A site and realm keep one sign-in: a new
+   * username or password replaces the saved one, as the dialog only fills one.
+   */
+  remember(input: SiteSignInInput): Promise<RememberResult> {
     return this.queue.run(async () => {
       this.requireEncryption()
-      const plan = await this.plan(input, previousPassword)
-      const credential = validateCredential(input)
+      const credential = validateSignIn(input)
       const file = await this.load()
       const now = this.now()
-      if (plan.action === 'ignored') return plan
-      if (plan.action === 'unchanged') {
-        const items = file.items.map((item) => item.id === plan.id ? { ...item, lastUsedAt: now, timesUsed: item.timesUsed + 1 } : item)
+      const current = file.items.find((item) => item.kind === 'http-auth' && item.origin === credential.origin && sameRealm(item, credential.realm))
+      if (current) {
+        const unchanged = this.decryptOrEmpty(current.username) === credential.username && this.decryptOrEmpty(current.password) === credential.password
+        const updated: StoredPassword = unchanged
+          ? { ...current, lastUsedAt: now, timesUsed: current.timesUsed + 1 }
+          : { ...current, username: this.crypto.encrypt(credential.username), password: this.crypto.encrypt(credential.password), updatedAt: now, lastUsedAt: now, timesUsed: current.timesUsed + 1 }
+        const items = file.items
+          .filter((item) => item === current || !(item.kind === 'http-auth' && item.origin === credential.origin && sameRealm(item, credential.realm)))
+          .map((item) => item === current ? updated : item)
         await this.write({ ...file, items })
-        return plan
+        return unchanged ? 'unchanged' : 'updated'
       }
-      if (plan.action === 'updated') {
-        const items = file.items.map((item) => item.id === plan.id
-          ? { ...item, username: this.crypto.encrypt(credential.username), password: this.crypto.encrypt(credential.password), updatedAt: now, lastUsedAt: now }
-          : item)
-        await this.write({ ...file, items })
-        return plan
-      }
-      if (file.items.length >= MAX_ITEMS) throw new Error('The password list is full.')
-      const id = randomUUID()
+      if (file.items.length >= MAX_ITEMS) throw new Error('The sign-in list is full.')
       const record: StoredPassword = {
-        id,
+        id: randomUUID(),
         origin: credential.origin,
-        kind: credential.kind,
-        realm: credential.realm,
+        kind: 'http-auth',
+        ...(credential.realm ? { realm: credential.realm } : {}),
         username: this.crypto.encrypt(credential.username),
         password: this.crypto.encrypt(credential.password),
-        note: credential.note ? this.crypto.encrypt(credential.note) : undefined,
         createdAt: now,
         updatedAt: now,
         lastUsedAt: now,
         timesUsed: 1
       }
-      await this.write({ ...file, items: [...file.items, record], neverSaved: file.neverSaved.filter((origin) => origin !== credential.origin) })
-      return { action: 'saved', id }
+      await this.write({ ...file, items: [...file.items, record] })
+      return 'saved'
     })
   }
 
-  /** Edits an entry's username, password or note. Its site cannot change. */
-  update(id: string, change: { username?: string; password?: string; note?: string }): Promise<SavedPassword> {
-    return this.mutate((file) => {
-      this.requireEncryption()
-      const current = file.items.find((item) => item.id === id)
-      if (!current) throw new Error('This password no longer exists.')
-      const username = change.username === undefined ? undefined : text(change.username, MAX_USERNAME)
-      const password = change.password === undefined ? undefined : text(change.password, MAX_PASSWORD)
-      const note = change.note === undefined ? undefined : text(change.note, MAX_NOTE)
-      if (change.username !== undefined && username === undefined) throw new Error('The username is too long.')
-      if (change.password !== undefined && !password) throw new Error('The password is empty or too long.')
-      if (change.note !== undefined && note === undefined) throw new Error('The note is too long.')
-      if (username !== undefined) {
-        const clash = file.items.some((item) => item.id !== id && item.kind === current.kind && item.origin === current.origin &&
-          (item.realm ?? '') === (current.realm ?? '') && canonicalCredentialUsername(this.decryptOrEmpty(item.username)) === canonicalCredentialUsername(username))
-        if (clash) throw new Error('A password for this username is already saved for this site.')
-      }
-      const updated: StoredPassword = {
-        ...current,
-        username: username === undefined ? current.username : this.crypto.encrypt(username.trim()),
-        password: password === undefined ? current.password : this.crypto.encrypt(password),
-        note: note === undefined ? current.note : note ? this.crypto.encrypt(note) : undefined,
-        updatedAt: this.now()
-      }
-      return { next: { ...file, items: file.items.map((item) => item.id === id ? updated : item) }, result: this.publicItem(updated) }
-    })
-  }
-
+  /** Deletes one saved site sign-in. Never touches anything else. */
   remove(id: string): Promise<boolean> {
     return this.mutate((file) => {
-      if (!file.items.some((item) => item.id === id)) return { result: false }
+      if (!file.items.some((item) => item.id === id && item.kind === 'http-auth')) return { result: false }
       return { next: { ...file, items: file.items.filter((item) => item.id !== id) }, result: true }
     })
   }
 
-  markUsed(id: string): Promise<void> {
-    return this.mutate((file) => ({
-      next: { ...file, items: file.items.map((item) => item.id === id ? { ...item, lastUsedAt: this.now(), timesUsed: item.timesUsed + 1 } : item) },
-      result: undefined
-    }))
+  // --- Website passwords left by Vast 1.1.0 --------------------------------
+
+  async legacyCount(): Promise<number> {
+    return (await this.load()).items.filter((item) => item.kind === 'form').length
   }
 
-  setNeverSaved(origin: string, never: boolean): Promise<void> {
-    const normalized = signonOrigin(origin)
-    if (!normalized) return Promise.reject(new Error('Only http and https sites can be listed.'))
-    return this.mutate((file) => {
-      const listed = file.neverSaved.includes(normalized)
-      if (listed === never) return { result: undefined }
-      const neverSaved = never ? [...file.neverSaved, normalized].slice(-MAX_NEVER_SAVED) : file.neverSaved.filter((item) => item !== normalized)
-      return { next: { ...file, neverSaved }, result: undefined }
-    })
-  }
-
-  async importLogins(items: Array<{ url: string; username: string; password: string; note?: string }>): Promise<PasswordImportResult> {
-    const result: PasswordImportResult = { added: 0, updated: 0, unchanged: 0, skipped: 0 }
-    for (const item of items) {
-      if (!signonOrigin(item.url) || !item.password) {
-        result.skipped += 1
-        continue
-      }
-      try {
-        const saved = await this.save({ origin: item.url, username: item.username, password: item.password, note: item.note })
-        if (saved.action === 'saved') result.added += 1
-        else if (saved.action === 'updated') result.updated += 1
-        else if (saved.action === 'unchanged') result.unchanged += 1
-        else result.skipped += 1
-      } catch {
-        result.skipped += 1
-      }
-    }
-    return result
-  }
-
-  async exportLogins(): Promise<Array<{ name: string; url: string; username: string; password: string; note?: string }>> {
+  /** Decrypts the website passwords Vast 1.1.0 saved, for a one-time export. */
+  async exportLegacy(): Promise<LegacyWebsitePassword[]> {
     this.requireEncryption()
     const file = await this.load()
     return file.items.filter((item) => item.kind === 'form').map((item) => ({
@@ -423,26 +313,17 @@ export class PasswordStore {
       url: item.origin,
       username: this.decryptOrEmpty(item.username),
       password: this.crypto.decrypt(item.password),
-      note: item.note ? this.decryptOrEmpty(item.note) || undefined : undefined
+      ...(item.note ? { note: this.decryptOrEmpty(item.note) || undefined } : {})
     }))
   }
 
-  /** Chrome's Password Checkup, computed locally: weak and reused passwords. */
-  async insights(): Promise<PasswordInsights> {
-    const file = await this.load()
-    if (!this.status().available) return { weak: [], reused: [] }
-    const byPassword = new Map<string, StoredPassword[]>()
-    const weak: string[] = []
-    for (const item of file.items) {
-      const password = this.decryptOrEmpty(item.password)
-      if (!password) continue
-      if (isWeakPassword(password)) weak.push(item.id)
-      byPassword.set(password, [...(byPassword.get(password) ?? []), item])
-    }
-    const reused = [...byPassword.values()]
-      .filter((group) => new Set(group.map((item) => item.origin)).size > 1)
-      .flat()
-      .map((item) => item.id)
-    return { weak, reused }
+  /** Deletes every website password Vast 1.1.0 saved; site sign-ins stay. */
+  removeLegacy(): Promise<number> {
+    return this.mutate((file) => {
+      const kept = file.items.filter((item) => item.kind !== 'form')
+      const removed = file.items.length - kept.length
+      if (removed === 0) return { result: 0 }
+      return { next: { ...file, items: kept, neverSaved: [] }, result: removed }
+    })
   }
 }

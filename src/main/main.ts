@@ -7,8 +7,10 @@ import { BrowserWindow, app, dialog, ipcMain, nativeTheme, protocol, session, we
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { createMainWindow } from './window'
-import { applySpoofingToAllWebContents, checkpointBrowserSessionData, clearSiteData, dispatchExtensionCompatibilityTabOpen, holdTabRequestsUntil, prepareBrowserSessionSecurity, setupTrackerBlocking, setupUserAgent } from './sessions'
+import { applySpoofingToAllWebContents, checkpointBrowserSessionData, dispatchExtensionCompatibilityTabOpen, holdTabRequestsUntil, prepareBrowserSessionSecurity, setupTrackerBlocking, setupUserAgent } from './sessions'
 import { closeProfileStorage, loadData } from './storage'
+import { clearBrowsingDataOnExit, clearProfileBrowsingDataOnExit, clearWebsiteBrowsingDataOnExit, configureBrowsingData } from './browsing-data'
+import type { BrowsingDataKind } from '../shared/browsing-data'
 import { DEFAULT_DATA, DEFAULT_SETTINGS } from '../shared/constants'
 import { matchesExtensionMatchPattern } from '../shared/extension-match-pattern'
 import { isOpeningAnimationEnabled } from '../shared/opening-startup'
@@ -23,6 +25,8 @@ import { configureVastCrashDumpPath, configureVastUserDataPath } from './data-pa
 import { setupIpc } from './ipc'
 import { ExternalNavigationRouter } from './windows/ExternalNavigationRouter'
 import { windowRegistry } from './windows/WindowRegistry'
+import { windowCloseCoordinator } from './windows/WindowCloseCoordinator'
+import { cancelWindowsUpdateRestart, canUseWindowsUpdates, deferWindowsUpdateLaunch, prepareWindowsUpdateOnQuit, windowsUpdateRestartArguments } from './updater-startup'
 import { recordDiagnosticsEvent } from './diagnostics-events'
 import { flushPerformanceReport, markPerformance, registerPerformanceProbeIpc } from './performance-probe'
 import { completeLegacyDefaultSessionMigration, prepareLegacyDefaultSessionMigration, type LegacySessionMigrationPlan } from './session-continuity'
@@ -32,6 +36,7 @@ import type { ExtensionManager } from './extensions/extension-manager'
 import { VAST_EXTENSION_SCHEME } from './extensions/extension-resource-protocol'
 import { setupExtensionNetworkBridge } from './extensions/extension-network-bridge'
 import { disposePdfResources } from './pdf-resources'
+import { createAgentLifecycle } from './agent/lifecycle'
 import { StartupHealthTracker, type StartupRecoveryInfo } from './startup-health'
 import { cleanupStaleSnapshots } from './import/sqlite-snapshot'
 import { configureChromeWebStoreNavigation } from '../shared/top-level-navigation-policy'
@@ -58,8 +63,13 @@ if (process.platform === 'win32' && getBuildMetadata().distributionChannel === '
 
 assertPublicDistributionGuards()
 
-const hasSingleInstanceLock = app.requestSingleInstanceLock()
+const launchDeferredForUpdate = deferWindowsUpdateLaunch(process.argv.slice(1))
+const hasSingleInstanceLock = !launchDeferredForUpdate && app.requestSingleInstanceLock()
 const startupHealth = new StartupHealthTracker(app.getPath('userData'))
+configureBrowsingData({
+  installedExtensionIds: () => extensionManager?.chromeExtensionIds() ?? [],
+  recoveryRoot: startupHealth.recoveryRoot
+})
 const startupHealthBeginning: Promise<StartupRecoveryInfo> = hasSingleInstanceLock
   ? startupHealth.begin().catch((error) => {
       console.warn('[startup-health] Could not write the startup marker:', error)
@@ -69,13 +79,18 @@ const startupHealthBeginning: Promise<StartupRecoveryInfo> = hasSingleInstanceLo
 const pendingExternalArguments: string[][] = []
 const pendingExternalUrls: string[] = []
 const pendingExternalFiles: string[] = []
+const launchesDuringShutdown: string[][] = []
 let externalNavigationRouter: ExternalNavigationRouter | undefined
 let legacySessionMigration: LegacySessionMigrationPlan | undefined
 // Set once startup has revealed the browser. Opening Vast again then brings
 // its window forward, even one a hidden launch left invisible.
 let revealExistingWindow: (() => void) | undefined
 
-if (!hasSingleInstanceLock) {
+windowCloseCoordinator.onCancelled = cancelWindowsUpdateRestart
+
+if (launchDeferredForUpdate) {
+  app.exit(0)
+} else if (!hasSingleInstanceLock) {
   app.quit()
 } else {
   try {
@@ -85,6 +100,10 @@ if (!hasSingleInstanceLock) {
   }
   app.on('second-instance', (_event, commandLine) => {
     revealExistingWindow?.()
+    if (shutdownCleanupStarted && windowRegistry.vastWindows().length === 0 && canUseWindowsUpdates()) {
+      launchesDuringShutdown.push(commandLine.slice(1))
+      return
+    }
     if (externalNavigationRouter) externalNavigationRouter.acceptArguments(commandLine)
     else pendingExternalArguments.push([...commandLine])
   })
@@ -125,7 +144,11 @@ let relayService: ReturnType<typeof createVastRelayService> | undefined
 let extensionManager: ExtensionManager | undefined
 let extensionUpdateStartupTimer: NodeJS.Timeout | undefined
 let extensionUpdateInterval: NodeJS.Timeout | undefined
+const EXTENSION_UPDATE_INTERVAL_MS = 18 * 60 * 60_000
+const EXTENSION_UPDATE_RETRY_MS = 3 * 60 * 60_000
 let startupStableTimer: NodeJS.Timeout | undefined
+// Set when the previous run ended without Clear on exit (crash, kill).
+let clearOnExitAfterCrash: readonly BrowsingDataKind[] | undefined
 const gpuCrashTimes: number[] = []
 let shutdownCleanupStarted = false
 let shutdownCleanupComplete = false
@@ -197,14 +220,6 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   await cleanupStaleSnapshots(join(app.getPath('userData'), 'ImportStaging')).catch((error) => {
     console.warn('[browser-import] Could not clean prior SQLite snapshots:', (error as NodeJS.ErrnoException).code ?? 'CLEANUP_FAILED')
   })
-  if (process.platform === 'win32' && app.isPackaged) {
-    const { applyPendingUpdateAtStartup } = await import('./updater-startup')
-    if (await applyPendingUpdateAtStartup()) {
-      await startupHealth.markCleanExit().catch((error) => console.warn('[startup-health] Could not mark the updater exit as clean:', error))
-      app.exit(0)
-      return
-    }
-  }
   markPerformance('app-ready')
   if (getBuildMetadata().distributionChannel === 'direct') setAppUserModelId('app.vast.browser')
   app.on('browser-window-created', (_, window) => {
@@ -221,6 +236,14 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
       await startupHealth.preserveRecoverySnapshot(data).catch((error) => {
         console.warn('[startup-health] Could not preserve the recovery session snapshot:', error)
       })
+    }
+    // Clear on exit did not run if Vast crashed or was killed: do it now,
+    // before any window can read the lists back.
+    if (startupRecovery.previousExitClean === false && data.settings.privacy.clearOnExit.length > 0) {
+      clearOnExitAfterCrash = data.settings.privacy.clearOnExit
+      await clearProfileBrowsingDataOnExit(clearOnExitAfterCrash).then(async () => {
+        startupData = await loadData()
+      }).catch((error) => console.warn('[browsing-data] Could not clear browsing data left by an unclean exit:', error))
     }
     currentSettings = data.settings
     nativeTheme.themeSource = nativeThemeSource(data.settings)
@@ -359,12 +382,20 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   const extensionsRestored = extensionManager.initialize(startupData.workspaces)
     .catch((error) => console.warn('[extensions] Could not initialize the extension registry:', error))
     .finally(() => markPerformance('startup-extensions-initialized'))
-  holdTabRequestsUntil(extensionsRestored)
+  // After a crash, website data is cleared once extensions are known (their
+  // storage is kept) and before any tab may load.
+  const tabRequestsReady = clearOnExitAfterCrash
+    ? extensionsRestored.then(() => clearWebsiteBrowsingDataOnExit(clearOnExitAfterCrash))
+      .catch((error) => console.warn('[browsing-data] Could not clear website data left by an unclean exit:', error))
+    : extensionsRestored
+  holdTabRequestsUntil(tabRequestsReady)
 
   let persistedWorkspaces = startupData.workspaces
+  let agentLifecycle: ReturnType<typeof createAgentLifecycle>
   const onDataSaved = (data: Awaited<ReturnType<typeof loadData>>): void => {
     const previousSettings = currentSettings
     currentSettings = data.settings
+    if (previousSettings.labs.agenticUse && !currentSettings.labs.agenticUse) agentLifecycle.shutdown()
     if (previousSettings !== data.settings) nativeTheme.themeSource = nativeThemeSource(data.settings)
     if (previousSettings !== data.settings && JSON.stringify(runtimeSettings(previousSettings).spoofing) !== JSON.stringify(runtimeSettings(data.settings).spoofing)) {
       applySpoofingToAllWebContents(runtimeSettings(data.settings), true)
@@ -396,13 +427,16 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     syncTitleBarOverlay()
   }
 
+  agentLifecycle = createAgentLifecycle(() => currentSettings, () =>
+    watchExternalNavigation(createMainWindow(onDataSaved, () => currentSettings, {
+      kind: 'normal', extensionManager, onDetachTab: openDetachedTabWindow
+    })))
+  app.once('before-quit', agentLifecycle.shutdown)
   relayService = createVastRelayService(() => currentSettings)
-  const passwordManager = createPasswordManager({
-    settings: () => currentSettings,
-    extensionController: async (targetSession) => extensionManager?.passwordManagerController(targetSession)
-  })
+  const passwordManager = createPasswordManager({ settings: () => currentSettings })
   setupIpc({
     passwordManager,
+    registerAgentIpc: agentLifecycle.register,
     onDataSaved,
     onDetachTab: openDetachedTabWindow,
     relayService,
@@ -416,6 +450,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     window.webContents.on('did-finish-load', () => externalNavigationRouter?.rendererReady(window))
     return window
   }
+  agentLifecycle.initialize()
   externalNavigationRouter = new ExternalNavigationRouter(
     windowRegistry,
     () => watchExternalNavigation(
@@ -524,11 +559,24 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     }, 2_000)
     updaterTimer.unref()
     app.once('quit', () => clearTimeout(updaterTimer))
+    // Extension updates are due by wall-clock time, so a computer that slept
+    // through the interval checks within the hour after waking. A check that
+    // could not finish is retried sooner than a successful one.
+    let nextExtensionUpdateCheckAt = 0
+    const checkExtensionUpdatesIfDue = (): void => {
+      if (!extensionManager || Date.now() < nextExtensionUpdateCheckAt) return
+      nextExtensionUpdateCheckAt = Number.POSITIVE_INFINITY
+      void extensionManager.checkForUpdates().then((extensions) => {
+        const retry = extensions.some((extension) => extension.update.state === 'failed')
+        nextExtensionUpdateCheckAt = Date.now() + (retry ? EXTENSION_UPDATE_RETRY_MS : EXTENSION_UPDATE_INTERVAL_MS)
+      }, (error) => {
+        nextExtensionUpdateCheckAt = Date.now() + EXTENSION_UPDATE_RETRY_MS
+        console.warn('[extensions:update] Background update check failed:', error)
+      })
+    }
     extensionUpdateStartupTimer = setTimeout(() => {
-      void extensionManager?.checkForUpdates().catch((error) => console.warn('[extensions:update] Background update check failed:', error))
-      extensionUpdateInterval = setInterval(() => {
-        void extensionManager?.checkForUpdates().catch((error) => console.warn('[extensions:update] Background update check failed:', error))
-      }, 18 * 60 * 60_000)
+      checkExtensionUpdatesIfDue()
+      extensionUpdateInterval = setInterval(checkExtensionUpdatesIfDue, 60 * 60_000)
       extensionUpdateInterval.unref()
     }, 30_000)
     extensionUpdateStartupTimer.unref()
@@ -563,14 +611,10 @@ app.on('before-quit', (event) => {
       })
       await extensionManager?.shutdown()
       await extensionManager?.flush()
-      let clearCookiesOnExit = false
-      try {
-        clearCookiesOnExit = (await loadData()).settings.privacy.clearCookiesOnExit
-      } catch (error) {
-        console.warn('[main] Could not read privacy settings during shutdown; preserving website sessions:', error)
-      }
-      if (clearCookiesOnExit) await clearSiteData()
-      else await checkpointBrowserSessionData()
+      // Clear on exit runs in will-quit, after every window has flushed.
+      // Cookies are still checkpointed here so a crash before then cannot
+      // lose the sites a user stays signed in to.
+      await checkpointBrowserSessionData()
     } catch (error) {
       console.warn('[main] Failed during shutdown cleanup:', error)
     } finally {
@@ -583,6 +627,33 @@ app.on('before-quit', (event) => {
   })()
 })
 
+const CLEAR_ON_EXIT_TIMEOUT_MS = 20_000
+
+/** Clear on exit; a stuck session must not keep Vast from quitting. */
+async function runClearOnExit(): Promise<void> {
+  let kinds: readonly BrowsingDataKind[] = []
+  try {
+    kinds = (await loadData()).settings.privacy.clearOnExit
+  } catch (error) {
+    console.warn('[browsing-data] Could not read Clear on exit settings during shutdown:', error)
+    return
+  }
+  if (kinds.length === 0) return
+  let timer: NodeJS.Timeout | undefined
+  try {
+    await Promise.race([
+      clearBrowsingDataOnExit(kinds),
+      new Promise<void>((_, reject) => { timer = setTimeout(() => reject(new Error('timed out')), CLEAR_ON_EXIT_TIMEOUT_MS) })
+    ])
+  } catch (error) {
+    // The next start sees an unclean exit and clears again.
+    await startupHealth.markUncleanExit().catch(() => undefined)
+    console.warn('[browsing-data] Clear on exit did not finish:', error)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 let profileShutdown: Promise<void> | undefined
 let profileShutdownComplete = false
 app.on('will-quit', (event) => {
@@ -591,7 +662,14 @@ app.on('will-quit', (event) => {
     return
   }
   event.preventDefault()
-  profileShutdown ??= closeProfileStorage().catch((error) => {
+  profileShutdown ??= runClearOnExit().then(() => closeProfileStorage()).then(async () => {
+    if (!hasSingleInstanceLock || !canUseWindowsUpdates()) return
+    const update = await prepareWindowsUpdateOnQuit()
+    const remaining = launchesDuringShutdown.filter(args => !deferWindowsUpdateLaunch(args))
+    if (remaining.length || (update.restart && !update.accepted)) {
+      app.relaunch({ args: [...windowsUpdateRestartArguments(), ...remaining.flat()] })
+    }
+  }).catch((error) => {
     console.warn('[storage] Failed to finish profile shutdown:', error)
   }).finally(() => {
     profileShutdownComplete = true

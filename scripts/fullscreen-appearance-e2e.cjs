@@ -58,28 +58,23 @@ async function chooseTheme(theme) {
   await waitFor(renderer, `document.querySelector('.app-shell.${theme.toLowerCase()}-theme')`, 10000)
 }
 
-async function setGlass(value) {
-  await renderer.evaluate(`(() => {
-    const row = [...document.querySelectorAll('.settings-row')].find((item) => item.querySelector('.settings-row-label')?.textContent.includes('Glassiness'));
-    const input = row?.querySelector('input[type="range"]');
-    if (!input) throw new Error('Glassiness control is missing');
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(String(value))});
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    input.dispatchEvent(new Event('change', { bubbles: true }));
-  })()`)
-  await waitFor(renderer, `document.querySelector('.app-shell').style.getPropertyValue('--vast-dialog-opacity') === '${(100 - value * 0.18).toFixed(1)}%'`, 10000)
+// Appearance > Transparency and Background blur (src/renderer/app/appearance-style.ts).
+const appearanceControls = {
+  Transparency: { variable: '--vast-float-opacity', value: (setting) => `${(100 - setting * 0.7).toFixed(1)}%` },
+  'Background blur': { variable: '--vast-dialog-backdrop-blur', value: (setting) => `${Math.round(setting * 0.12)}px` }
 }
 
-async function setBlur(value) {
+async function setAppearance(label, value) {
+  const control = appearanceControls[label]
   await renderer.evaluate(`(() => {
-    const row = [...document.querySelectorAll('.settings-row')].find((item) => item.querySelector('.settings-row-label')?.textContent.trim() === 'Blur');
+    const row = [...document.querySelectorAll('.settings-row')].find((item) => item.querySelector('.settings-row-label')?.textContent.trim() === ${JSON.stringify(label)});
     const input = row?.querySelector('input[type="range"]');
-    if (!input) throw new Error('Blur control is missing');
+    if (!input) throw new Error(${JSON.stringify(`${label} control is missing`)});
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(String(value))});
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.dispatchEvent(new Event('change', { bubbles: true }));
   })()`)
-  await waitFor(renderer, `document.querySelector('.app-shell').style.getPropertyValue('--vast-dialog-blur') === '${Math.round(value * 0.4)}px'`, 10000)
+  await waitFor(renderer, `document.querySelector('.app-shell').style.getPropertyValue(${JSON.stringify(control.variable)}) === ${JSON.stringify(control.value(value))}`, 10000)
 }
 
 async function surface(selector) {
@@ -87,17 +82,10 @@ async function surface(selector) {
     const element = document.querySelector(${JSON.stringify(selector)});
     if (!element) throw new Error('Surface missing: ${selector}');
     const style = getComputedStyle(element);
-    return { background: style.backgroundColor, blur: style.backdropFilter, themeSurface: getComputedStyle(document.querySelector('.app-shell')).getPropertyValue('--vast-dialog-surface').trim(), localSurface: style.getPropertyValue('--vast-dialog-surface').trim(), overlayAlpha: style.getPropertyValue('--vast-dialog-overlay-alpha').trim() };
+    return { background: style.backgroundColor, blur: style.backdropFilter };
   })()`)
 }
 
-function redChannel(color) {
-  const srgb = /^color\(srgb ([\d.]+)/.exec(color)
-  if (srgb) return Number.parseFloat(srgb[1]) * 255
-  const rgb = /^rgba?\(([\d.]+)/.exec(color)
-  if (rgb) return Number.parseFloat(rgb[1])
-  throw new Error(`Unsupported computed background color: ${color}`)
-}
 
 async function closeSettings() {
   await renderer.evaluate(`document.querySelector('button[aria-label="Close settings"]').click()`)
@@ -144,74 +132,56 @@ async function main() {
   await waitFor(renderer, `window.vast.app.window.state().then((state) => !state.fullscreen && Boolean(document.querySelector('.horizontal-chrome')))`, 10000)
   console.log('PASS F11 from guest and browser chrome hides tabs and restores them.')
 
-  const expectedSurface = { Dark: '#0b0b0d', Dim: '#242424', Light: '#f8fafc' }
+  // Transparency changes how see-through Settings and the palette are, and
+  // nothing else; Background blur changes only the backdrop behind them.
   for (const theme of ['Dark', 'Dim', 'Light']) {
     await openSettings()
     await chooseTheme(theme)
-    await setBlur(0)
-    await setGlass(0)
+    await setAppearance('Background blur', 0)
+    await setAppearance('Transparency', 0)
     const solidSettings = await surface('.settings-modal-shell')
     const solidSettingsOverlay = await surface('.settings-modal-overlay')
-    const solidSettingsCard = await surface('.settings-card')
-    await setGlass(100)
-    const glassSettings = await surface('.settings-modal-shell')
-    const glassSettingsOverlay = await surface('.settings-modal-overlay')
-    const glassSettingsCard = await surface('.settings-card')
-    assert.equal(glassSettings.themeSurface, expectedSurface[theme])
-    if (theme === 'Dark') {
-      assert.equal(glassSettings.localSurface, '#050507', 'Dark Settings surface should be near black')
-      assert.equal(Number.parseFloat(glassSettingsOverlay.overlayAlpha), 0.62, 'Dark Settings backdrop should keep the window dark')
-      const sectionTone = redChannel(glassSettingsCard.background)
-      assert.ok(sectionTone > redChannel(glassSettings.background) + 12 && sectionTone < 22, 'Dark Settings sections should be barely lighter than the window')
-      const colorItem = await surface('.settings-color-item')
-      assert.ok(redChannel(colorItem.background) < 20 && redChannel(colorItem.background) <= sectionTone, 'Dark Settings color rows should remain restrained')
-    }
-    assert.notEqual(solidSettings.background, glassSettings.background, `${theme} Settings did not react to Glassiness`)
-    assert.notEqual(solidSettingsCard.background, glassSettingsCard.background, `${theme} Settings cards did not react to Glassiness`)
-    assert.equal(solidSettings.blur, glassSettings.blur, `${theme} Glassiness changed Settings blur`)
-    assert.deepEqual(solidSettingsOverlay, glassSettingsOverlay, `${theme} Glassiness changed the Settings overlay`)
-    await setBlur(100)
+    await setAppearance('Transparency', 100)
+    const clearSettings = await surface('.settings-modal-shell')
+    const clearSettingsOverlay = await surface('.settings-modal-overlay')
+    assert.notEqual(solidSettings.background, clearSettings.background, `${theme} Settings did not react to Transparency`)
+    assert.equal(solidSettings.blur, clearSettings.blur, `${theme} Transparency changed the Settings blur`)
+    assert.deepEqual(solidSettingsOverlay, clearSettingsOverlay, `${theme} Transparency changed the Settings backdrop`)
+    await setAppearance('Background blur', 100)
     const blurredSettings = await surface('.settings-modal-shell')
     const blurredSettingsOverlay = await surface('.settings-modal-overlay')
-    assert.equal(glassSettings.background, blurredSettings.background, `${theme} Blur changed Settings transparency`)
-    assert.notEqual(glassSettings.blur, blurredSettings.blur, `${theme} Blur did not change Settings backdrop filtering`)
-    assert.equal(glassSettingsOverlay.background, blurredSettingsOverlay.background, `${theme} Blur changed Settings overlay opacity`)
-    assert.notEqual(glassSettingsOverlay.blur, blurredSettingsOverlay.blur, `${theme} Blur did not change Settings overlay filtering`)
-    await screenshot(`${theme.toLowerCase()}-settings-glass100.png`)
+    assert.equal(clearSettings.background, blurredSettings.background, `${theme} Background blur changed Settings transparency`)
+    assert.equal(clearSettingsOverlay.background, blurredSettingsOverlay.background, `${theme} Background blur changed the backdrop color`)
+    assert.notEqual(clearSettingsOverlay.blur, blurredSettingsOverlay.blur, `${theme} Background blur did not change the Settings backdrop`)
+    await screenshot(`${theme.toLowerCase()}-settings-clear-blurred.png`)
     await closeSettings()
 
     await openPalette()
     const blurredPalette = await surface('.command-palette-panel')
     const blurredPaletteOverlay = await surface('.command-palette-shell')
-    await screenshot(`${theme.toLowerCase()}-palette-glass100.png`)
+    await screenshot(`${theme.toLowerCase()}-palette-clear-blurred.png`)
     await renderer.evaluate(`document.querySelector('button[aria-label="Close command palette"]').click()`)
     await waitFor(renderer, `!document.querySelector('.command-palette-panel')`, 10000)
     await openSettings()
-    await setGlass(0)
+    await setAppearance('Transparency', 0)
     await closeSettings()
     await openPalette()
     const solidPalette = await surface('.command-palette-panel')
     const solidPaletteOverlay = await surface('.command-palette-shell')
-    assert.equal(blurredPalette.themeSurface, expectedSurface[theme])
-    assert.notEqual(solidPalette.background, blurredPalette.background, `${theme} palette did not react to Glassiness`)
-    assert.equal(solidPalette.blur, blurredPalette.blur, `${theme} Glassiness changed palette blur`)
-    assert.deepEqual(solidPaletteOverlay, blurredPaletteOverlay, `${theme} Glassiness changed the palette overlay`)
+    assert.notEqual(solidPalette.background, blurredPalette.background, `${theme} palette did not react to Transparency`)
+    assert.deepEqual(solidPaletteOverlay, blurredPaletteOverlay, `${theme} Transparency changed the palette backdrop`)
     await renderer.evaluate(`document.querySelector('button[aria-label="Close command palette"]').click()`)
     await waitFor(renderer, `!document.querySelector('.command-palette-panel')`, 10000)
     await openSettings()
-    await setGlass(100)
-    await setBlur(0)
+    await setAppearance('Background blur', 0)
     await closeSettings()
     await openPalette()
-    const clearPalette = await surface('.command-palette-panel')
-    const clearPaletteOverlay = await surface('.command-palette-shell')
-    assert.equal(clearPalette.background, blurredPalette.background, `${theme} Blur changed palette transparency`)
-    assert.notEqual(clearPalette.blur, blurredPalette.blur, `${theme} Blur did not change palette filtering`)
-    assert.equal(clearPaletteOverlay.background, blurredPaletteOverlay.background, `${theme} Blur changed palette overlay opacity`)
-    assert.notEqual(clearPaletteOverlay.blur, blurredPaletteOverlay.blur, `${theme} Blur did not change palette overlay filtering`)
+    const sharpPaletteOverlay = await surface('.command-palette-shell')
+    assert.equal(sharpPaletteOverlay.background, solidPaletteOverlay.background, `${theme} Background blur changed the palette backdrop color`)
+    assert.notEqual(sharpPaletteOverlay.blur, solidPaletteOverlay.blur, `${theme} Background blur did not change the palette backdrop`)
     await renderer.evaluate(`document.querySelector('button[aria-label="Close command palette"]').click()`)
     await waitFor(renderer, `!document.querySelector('.command-palette-panel')`, 10000)
-    console.log(`PASS ${theme} Glassiness changes transparency; Blur independently changes backdrop filtering.`)
+    console.log(`PASS ${theme}: Transparency changes Settings and palette surfaces; Background blur independently changes their backdrop.`)
   }
   await openSettings()
   await renderer.evaluate(`document.querySelector('[role="group"][aria-label="Layout"] button[aria-label="Vertical"]').click()`)

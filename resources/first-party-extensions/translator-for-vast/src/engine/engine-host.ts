@@ -36,6 +36,7 @@ interface Job {
 }
 
 type PendingCall = { resolve: (value: unknown) => void; reject: (error: Error) => void }
+type RouteDownload = { controller: AbortController; pair: string | null }
 
 export class EngineHost {
   readonly store: ModelStore
@@ -49,6 +50,7 @@ export class EngineHost {
   private nextCall = 1
   private readonly loadedRoutes = new Set<string>()
   private readonly routeLoads = new Map<string, Promise<string>>()
+  private readonly routeDownloads = new Map<string, { operation: RouteDownload; promise: Promise<RouteStatus> }>()
   private readonly jobs: Job[] = []
   private running = false
   private idleMs = DEFAULT_IDLE_MS
@@ -112,14 +114,56 @@ export class EngineHost {
   }
 
   // Downloads whatever the route lacks. Only ever called for an explicit user action.
-  async download(source: string, target: string): Promise<RouteStatus> {
-    const catalog = await this.catalog()
-    const route = planRoute(catalog, source, target)
-    if (!route) throw new EngineError(`No model is available for ${source} to ${target}`, 'no-route')
-    for (const pair of route) {
-      if (!await this.store.isInstalled(pair)) await this.store.download(pair)
+  download(source: string, target: string): Promise<RouteStatus> {
+    const key = pairKey(source, target)
+    const active = this.routeDownloads.get(key)
+    if (active) return active.promise
+    const operation: RouteDownload = { controller: new AbortController(), pair: null }
+    const promise = this.downloadRoute(source, target, operation).finally(() => this.routeDownloads.delete(key))
+    this.routeDownloads.set(key, { operation, promise })
+    return promise
+  }
+
+  cancelRouteDownload(source: string, target: string): boolean {
+    const operation = this.routeDownloads.get(pairKey(source, target))?.operation
+    if (!operation) return false
+    operation.controller.abort()
+    const pair = operation.pair
+    if (pair && ![...this.routeDownloads.values()].some(({ operation: other }) => other.pair === pair && !other.controller.signal.aborted)) {
+      this.store.cancel(pair)
     }
-    return this.routeStatus(source, target)
+    return true
+  }
+
+  cancelRouteDownloads(): void {
+    for (const { operation } of this.routeDownloads.values()) operation.controller.abort()
+  }
+
+  private async downloadRoute(source: string, target: string, operation: RouteDownload): Promise<RouteStatus> {
+    const route = planRoute(await this.catalog(), source, target)
+    if (!route) throw new EngineError(`No model is available for ${source} to ${target}`, 'no-route')
+    const signal = operation.controller.signal
+    const cancelled = new EngineError('Download cancelled', 'cancelled')
+    for (const pair of route) {
+      const installed = await this.store.isInstalled(pair)
+      if (signal.aborted) throw cancelled
+      if (installed) continue
+      operation.pair = pairKey(pair.source, pair.target)
+      let abort: (() => void) | undefined
+      const interruption = new Promise<never>((_, reject) => {
+        abort = () => reject(cancelled)
+        signal.addEventListener('abort', abort, { once: true })
+      })
+      try {
+        await Promise.race([this.store.download(pair), interruption])
+      } finally {
+        if (abort) signal.removeEventListener('abort', abort)
+        operation.pair = null
+      }
+    }
+    const status = await this.routeStatus(source, target)
+    if (signal.aborted) throw cancelled
+    return status
   }
 
   translate(source: string, target: string, fragments: string[], priority: 'page' | 'selection', tag: string): Promise<{ fragments: string[]; inferenceMs: number }> {

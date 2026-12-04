@@ -24,7 +24,9 @@ import {
   redactOAuthUrl,
   type ChromiumIdentity
 } from '../shared/oauth'
-import type { BrowserSettings, BrowserTabOpenRequest, PersistedData, SiteInformation, UiScreenShareSource, WorkspaceIdentitySettings } from '../shared/types'
+import type { BrowserSettings, BrowserTabOpenRequest, PersistedData, SiteInformation, UiScreenShareSource, Workspace, WorkspaceIdentitySettings } from '../shared/types'
+import { SITE_BROWSING_DATA_KINDS, type BrowsingDataKind } from '../shared/browsing-data'
+import { partitionForWorkspace } from '../shared/workspace-identity'
 import { routeWebviewWindowOpen } from '../shared/window-open-policy'
 import { cancelRendererPrompt, requestRendererPrompt, requestRendererPromptValue, showRendererNotification } from './ui-bridge'
 import { installPageDialogs } from './page-dialogs'
@@ -1603,15 +1605,69 @@ export async function clearSiteData(origin?: string, webContentsId?: number): Pr
     ? [requestedContents.session]
     : configuredTrackerSessions.size > 0 ? [...configuredTrackerSessions] : [session.defaultSession]
   const normalizedOrigin = origin && /^https?:\/\//.test(origin) ? new URL(origin).origin : undefined
+  if (!normalizedOrigin) {
+    await clearWebsiteDataInSessions(sessions, SITE_BROWSING_DATA_KINDS, [])
+    return
+  }
   await Promise.all(
     sessions.map(async (targetSession) => {
-      await targetSession.clearData(normalizedOrigin ? {
+      await targetSession.clearData({
         origins: [normalizedOrigin],
         originMatchingMode: 'origin-in-all-contexts',
         dataTypes: ['cache', 'cookies', 'fileSystems', 'indexedDB', 'localStorage', 'serviceWorkers', 'webSQL']
-      } : undefined)
+      })
     })
   )
+}
+
+const CHROME_EXTENSION_ID = /^[a-p]{32}$/
+
+const WEBSITE_DATA_TYPES: Record<'cookies' | 'siteStorage' | 'cache', NonNullable<Electron.ClearDataOptions['dataTypes']>> = {
+  cookies: ['cookies'],
+  siteStorage: ['backgroundFetch', 'fileSystems', 'indexedDB', 'localStorage', 'serviceWorkers', 'webSQL'],
+  cache: ['cache']
+}
+
+/**
+ * Every website session Delete browsing data covers: the shared session, each
+ * persisted workspace identity (opened or not this run) and in-memory ones in
+ * use now. Vast's own service sessions (notices, relay, modules) are not
+ * browsing data.
+ */
+export function browsingDataSessions(workspaces: ReadonlyArray<Pick<Workspace, 'id' | 'isPrivate' | 'identity'>>): Session[] {
+  const sessions = new Set<Session>([...persistentBrowserSessions(), ...configuredTrackerSessions])
+  for (const workspace of workspaces) {
+    const partition = partitionForWorkspace(workspace)
+    if (partition.startsWith('persist:')) sessions.add(session.fromPartition(partition))
+  }
+  return [...sessions]
+}
+
+/**
+ * Removes website cookies, storage and caches for all time. Extension origins
+ * are excluded: wiping a chrome-extension:// origin unregisters an MV3
+ * service worker and drops a password manager's IndexedDB vault.
+ */
+export async function clearWebsiteDataInSessions(
+  sessions: readonly Session[],
+  kinds: readonly BrowsingDataKind[],
+  installedExtensionIds: readonly string[]
+): Promise<void> {
+  const dataTypes = [...new Set(SITE_BROWSING_DATA_KINDS.filter((kind) => kinds.includes(kind)).flatMap((kind) => WEBSITE_DATA_TYPES[kind as keyof typeof WEBSITE_DATA_TYPES]))]
+  if (dataTypes.length === 0) return
+  await Promise.all(sessions.map(async (targetSession) => {
+    const loaded = typeof targetSession.extensions?.getAllExtensions === 'function'
+      ? targetSession.extensions.getAllExtensions().map((extension) => extension.id)
+      : []
+    const excludeOrigins = [...new Set([...installedExtensionIds, ...loaded])]
+      .filter((id) => CHROME_EXTENSION_ID.test(id))
+      .map((id) => `chrome-extension://${id}`)
+    await targetSession.clearData(excludeOrigins.length > 0 ? { dataTypes, excludeOrigins } : { dataTypes })
+    if (kinds.includes('cache')) {
+      await targetSession.clearCodeCaches({}).catch(() => undefined)
+      await targetSession.clearHostResolverCache().catch(() => undefined)
+    }
+  }))
 }
 
 export async function checkpointBrowserSessionData(): Promise<number> {

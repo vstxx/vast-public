@@ -7,12 +7,13 @@ import { Activity, Code2, Database, Eraser, FileDown, FileUp, Fingerprint, Flask
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type InputHTMLAttributes, type ReactNode } from 'react'
 import { PresenceContext } from '../../lib/motion'
 import { useShallow } from 'zustand/react/shallow'
-import { DEFAULT_SETTINGS, DEFAULT_SHORTCUTS, INTERNAL_AUTOMATION_URL, INTERNAL_PASSWORDS_URL, INTERNAL_DIAGNOSTICS_URL, INTERNAL_NETWORK_URL, INTERNAL_ONBOARDING_URL, INTERNAL_SESSION_TIMELINE_URL, INTERNAL_SITE_DATA_URL, SEARCH_ENGINES } from '../../../shared/constants'
+import { DEFAULT_SETTINGS, DEFAULT_SHORTCUTS, INTERNAL_AUTOMATION_URL, INTERNAL_DIAGNOSTICS_URL, INTERNAL_NETWORK_URL, INTERNAL_ONBOARDING_URL, INTERNAL_SESSION_TIMELINE_URL, INTERNAL_SITE_DATA_URL, SEARCH_ENGINES } from '../../../shared/constants'
 import { getFeatureState, VastFeatures, type FeatureId, type FeatureState } from '../../../shared/feature-gates'
+import { DEFAULT_COVER_HISTORY, isTemporaryWorkspace, workspaceHistoryMode, type CoverDays, type CoverLanguage, type CoverRoutine, type HistoryMode, type WorkspaceHistoryPolicy } from '../../../shared/history-policy'
 import { resolveLayoutMode } from '../../../shared/layout-mode'
 import type { RelayClientSnapshot } from '../../../shared/relay-types'
 import { parseShortcut } from '../../../shared/shortcuts'
-import type { BackupOperationProgress, DataPathInfo, DefaultBrowserStatus, FingerprintingProtectionMode, MigrationReport, NewTabBackground, PermissionSetting, SpoofingBrowserProfile, SpoofingLocationMode, WebRtcPolicy, WorkspaceProxyMode, WorkspaceSessionMode } from '../../../shared/types'
+import type { BackupOperationProgress, BrowserSettings, DataPathInfo, DefaultBrowserStatus, FingerprintingProtectionMode, MigrationReport, NewTabBackground, PermissionSetting, SpoofingBrowserProfile, SpoofingLocationMode, WebRtcPolicy, WorkspaceProxyMode, WorkspaceSessionMode } from '../../../shared/types'
 import { useBrowserRuntime } from '../../app/browser-runtime'
 import { useBrowserStore, selectActiveTab, selectActiveWorkspace } from '../../store/browser-store'
 import { VastSelect, type VastSelectOption } from '../ui/VastSelect'
@@ -21,7 +22,7 @@ import { VastButton } from '../ui/VastButton'
 import { VastChoice } from '../ui/VastChoice'
 import { ModalShell } from '../ui/ModalShell'
 import { useVastConfirm } from '../ui/useVastConfirm'
-import { confirmClearAllHistory } from '../../lib/history-actions'
+import { confirmClearAllHistory, newCoverGeneration, saveWorkspaceHistoryPolicy } from '../../lib/history-actions'
 import { NotificationCard } from '../ui/NotificationCard'
 import { WorkspaceAppearancePicker } from '../workspaces/WorkspaceAppearancePicker'
 import { WorkspaceIcon } from '../workspaces/WorkspaceIcon'
@@ -30,6 +31,9 @@ import { SettingsHint } from './SettingsHint'
 import { VisualProfilesCard } from './VisualProfilesCard'
 import { sitePermissionLabel } from '../../../shared/permission-labels'
 import { normalizeSettingsSearchText, searchSettings, type SettingsSearchEntry, type SettingsSearchResult, type SettingsSearchSectionId } from './settings-search'
+import { SiteSignInsSettings } from '../passwords/SiteSignInsSettings'
+import { BrowsingDataSettings } from './BrowsingDataSettings'
+import { SettingsDisclosureRegion, SettingsDisclosureToggle, useSettingsDisclosure } from './SettingsDisclosure'
 
 const settingsNav: ReadonlyArray<readonly [SettingsSearchSectionId, typeof Palette]> = [
   ['Appearance', Palette],
@@ -42,6 +46,7 @@ const settingsNav: ReadonlyArray<readonly [SettingsSearchSectionId, typeof Palet
   ['Security', LockKeyhole],
   ['Site Data', Database],
   ['Search', Search],
+  ['Downloads', FileDown],
   ['Automation', Activity],
   ['Workspaces', Plus],
   ['Shortcuts', Keyboard],
@@ -139,13 +144,15 @@ function SelectRow<T extends string>({
   help,
   value,
   options,
-  onChange
+  onChange,
+  disabled
 }: {
   label: string
   help?: string
   value: T
   options: readonly VastSelectOption<T>[]
   onChange: (value: T) => void
+  disabled?: boolean
 }): JSX.Element {
   return (
     <div className="settings-row">
@@ -155,12 +162,90 @@ function SelectRow<T extends string>({
           value={value}
           options={options}
           onChange={onChange}
+          disabled={disabled}
           ariaLabel={label}
           className="settings-select-control"
           dataSettingsSelect={label}
         />
       </span>
     </div>
+  )
+}
+
+const historyModeOptions: readonly VastSelectOption<HistoryMode>[] = [
+  { value: 'record', label: 'Record history' },
+  { value: 'off', label: 'Off' },
+  { value: 'cover', label: 'Cover history' }
+]
+const coverRoutineOptions: readonly VastSelectOption<CoverRoutine>[] = [
+  { value: 'everyday', label: 'Everyday' },
+  { value: 'work', label: 'Work' },
+  { value: 'learning', label: 'Learning' }
+]
+const coverLanguageOptions: readonly VastSelectOption<CoverLanguage>[] = [
+  { value: 'en', label: 'English' },
+  { value: 'pl', label: 'Polski' }
+]
+const coverDayOptions: readonly VastSelectOption<`${CoverDays}`>[] = [
+  { value: '7', label: '7 days' },
+  { value: '14', label: '14 days' },
+  { value: '30', label: '30 days' }
+]
+
+function WorkspaceHistorySettings(): JSX.Element | null {
+  const workspace = useBrowserStore(selectActiveWorkspace)
+  const disableHistory = useBrowserStore((state) => state.settings.privacy.disableHistory)
+  const [saving, setSaving] = useState(false)
+  if (!workspace) return null
+  const { id, name, historyPolicy } = workspace
+  const mode = workspaceHistoryMode(workspace, disableHistory)
+  const temporary = isTemporaryWorkspace(workspace)
+  const cover = historyPolicy?.cover ?? DEFAULT_COVER_HISTORY
+  const save = async (policy: WorkspaceHistoryPolicy): Promise<void> => {
+    setSaving(true)
+    try { await saveWorkspaceHistoryPolicy(id, policy) } finally { setSaving(false) }
+  }
+  const changeMode = (next: HistoryMode): void => {
+    void save({
+      mode: next,
+      cover: historyPolicy?.cover ?? (next === 'cover' ? { ...cover, generation: newCoverGeneration() } : undefined)
+    })
+  }
+  const preview = (): void => {
+    const store = useBrowserStore.getState()
+    store.setActiveSidePanel('history')
+    if (mode !== 'cover') {
+      useBrowserStore.setState({
+        coverHistoryPreview: { workspaceId: id, settings: { ...cover, generation: cover.generation ?? newCoverGeneration() } }
+      })
+    }
+    store.setSettingsOpen(false)
+  }
+  return (
+    <>
+      <SelectRow
+        label="Workspace history"
+        help={temporary
+          ? 'Temporary Workspaces do not save browsing history.'
+          : `Applies to ${name}. Off and Cover history pause recording and keep saved history. Cover history shows generated visits in the local History panel. Tabs and site data are handled separately.`}
+        value={mode}
+        options={historyModeOptions}
+        disabled={saving || temporary}
+        onChange={changeMode}
+      />
+      {mode === 'cover' && (
+        <>
+          <SelectRow label="Cover routine" value={cover.routine} options={coverRoutineOptions} disabled={saving} onChange={(routine) => void save({ mode, cover: { ...cover, routine } })} />
+          <SelectRow label="Cover language" value={cover.language} options={coverLanguageOptions} disabled={saving} onChange={(language) => void save({ mode, cover: { ...cover, language } })} />
+          <SelectRow label="Cover history length" value={`${cover.days}` as `${CoverDays}`} options={coverDayOptions} disabled={saving} onChange={(days) => void save({ mode, cover: { ...cover, days: Number(days) as CoverDays } })} />
+        </>
+      )}
+      {!temporary && (
+        <ActionRow label={mode === 'cover' ? 'Cover history' : 'Preview cover history'}>
+          <VastButton variant="secondary" size="sm" disabled={saving} onClick={preview}>{mode === 'cover' ? 'Open history' : 'Preview'}</VastButton>
+        </ActionRow>
+      )}
+    </>
   )
 }
 
@@ -508,12 +593,13 @@ const SettingsNavItems = memo(function SettingsNavItems({
   )
 })
 
-export function SettingsModal(): JSX.Element | null {
+export function SettingsModal({ detachedWindow = false }: { detachedWindow?: boolean }): JSX.Element | null {
   const runtime = useBrowserRuntime()
   const open = useBrowserStore((state) => state.settingsOpen)
   const overlayPresence = useContext(PresenceContext)
   const setOpen = useBrowserStore((state) => state.setSettingsOpen)
   const settings = useBrowserStore((state) => state.settings)
+  const agenticUse = useBrowserStore((state) => state.agentRuntimeEnabled ?? state.settings.labs.agenticUse)
   const updateSettings = useBrowserStore((state) => state.updateSettings)
   const confirm = useVastConfirm()
   const selectedLayoutMode = resolveLayoutMode(settings.layoutMode, settings.advanced.experimentalFeatures)
@@ -545,6 +631,8 @@ export function SettingsModal(): JSX.Element | null {
   const setActiveSection = activeSectionStore.set
   const [workspaceAppearanceId, setWorkspaceAppearanceId] = useState<string | null>(null)
   const [settingsSearchQuery, setSettingsSearchQuery] = useState('')
+  const sitePermissionList = useSettingsDisclosure()
+  const sitePermissionCount = settings.security.sitePermissions?.length ?? 0
   const [shortcutDrafts, setShortcutDrafts] = useState(settings.keyboardShortcuts)
   const [defaultBrowserStatus, setDefaultBrowserStatus] = useState<DefaultBrowserStatus | null>(null)
   const [defaultBrowserMessage, setDefaultBrowserMessage] = useState('')
@@ -552,6 +640,9 @@ export function SettingsModal(): JSX.Element | null {
   const [customBackgroundDataUrl, setCustomBackgroundDataUrl] = useState<string>()
   const [customBackgroundMessage, setCustomBackgroundMessage] = useState('')
   const [choosingCustomBackground, setChoosingCustomBackground] = useState(false)
+  const [defaultDownloadDirectory, setDefaultDownloadDirectory] = useState<string>()
+  const [choosingDownloadDirectory, setChoosingDownloadDirectory] = useState(false)
+  const [downloadSettingsError, setDownloadSettingsError] = useState('')
 
   const [dataPathInfo, setDataPathInfo] = useState<DataPathInfo | null>(null)
   const [dataActionBusy, setDataActionBusy] = useState<'export' | 'import' | 'change' | 'open' | null>(null)
@@ -586,6 +677,39 @@ export function SettingsModal(): JSX.Element | null {
     setActiveSection('Appearance')
     setSettingsSearchQuery('')
   }, [open, settings.keyboardShortcuts])
+
+  useEffect(() => {
+    if (!open) return
+    let active = true
+    setDownloadSettingsError('')
+    void window.vast.downloads.defaultDirectory().then((path) => {
+      if (active) setDefaultDownloadDirectory(path)
+    }).catch(() => {
+      if (active) setDefaultDownloadDirectory(undefined)
+    })
+    return () => { active = false }
+  }, [open])
+
+  async function saveDownloadSettings(downloads: Partial<BrowserSettings['downloads']>): Promise<void> {
+    setDownloadSettingsError('')
+    updateSettings({ downloads })
+    const result = await flushProfile()
+    if (!result.ok) setDownloadSettingsError(result.error || 'Vast could not save your download settings.')
+  }
+
+  async function chooseDownloadDirectory(): Promise<void> {
+    setChoosingDownloadDirectory(true)
+    setDownloadSettingsError('')
+    try {
+      const result = await window.vast.downloads.chooseDirectory()
+      if (!result.ok) setDownloadSettingsError(result.error)
+      else if (result.directory !== undefined) await saveDownloadSettings({ directory: result.directory })
+    } catch (error) {
+      setDownloadSettingsError(error instanceof Error ? error.message : 'Vast could not open the folder picker.')
+    } finally {
+      setChoosingDownloadDirectory(false)
+    }
+  }
 
   useEffect(() => {
     if (!open) return
@@ -728,7 +852,9 @@ export function SettingsModal(): JSX.Element | null {
       if (!section) return
       const normalizedTarget = normalizeSettingsSearchText(result.label)
       const candidate = [...section.querySelectorAll<HTMLElement>('h2, h3, label, button, span')].find((element) => {
-        const text = normalizeSettingsSearchText(element.innerText)
+        // textContent, not innerText: off-screen sections skip rendering
+        // (content-visibility: auto), and their innerText is empty.
+        const text = normalizeSettingsSearchText(element.textContent ?? '')
         return text === normalizedTarget || text.startsWith(`${normalizedTarget} `)
       })
       const target = candidate?.closest<HTMLElement>('label, button, [data-workspace-settings-id], .settings-row, .settings-rows, .settings-feature') ?? candidate ?? section
@@ -1307,6 +1433,16 @@ export function SettingsModal(): JSX.Element | null {
                   state={featureStateFor(VastFeatures.Spoofing)}
                   onChange={(spoofing) => updateSettings({ labs: { spoofing } })}
                 />
+                <FeatureToggleSetting
+                  label="Agentic Use"
+                  checked={agenticUse}
+                  state={featureStateFor(VastFeatures.AgenticUse)}
+                  onChange={(enabled) => {
+                    void window.vast.agent.setEnabled(enabled).then((accepted) => {
+                      if (accepted) updateSettings({ labs: { agenticUse: enabled } })
+                    })
+                  }}
+                />
               </div>
             </section>
 
@@ -1462,19 +1598,8 @@ export function SettingsModal(): JSX.Element | null {
                   checked={settings.privacy.blockThirdPartyCookies}
                   onChange={(blockThirdPartyCookies) => updateSettings({ privacy: { blockThirdPartyCookies } })}
                 />
-                <ToggleRow
-                  label="Fake browsing history"
-                  help="Decoy history entries hide what you actually visited."
-                  checked={settings.privacy.fakeHistoryEnabled}
-                  onChange={(fakeHistoryEnabled) => updateSettings({ privacy: { fakeHistoryEnabled } })}
-                />
-                <ToggleRow
-                  label="Clear cookies/site data on exit"
-                  checked={settings.privacy.clearCookiesOnExit}
-                  onChange={(clearCookiesOnExit) => updateSettings({ privacy: { clearCookiesOnExit } })}
-                />
+                {!detachedWindow && <WorkspaceHistorySettings />}
                 <ToggleRow label="Make new workspaces temporary by default" checked={settings.privacy.privateWorkspaceDefault} onChange={(privateWorkspaceDefault) => updateSettings({ privacy: { privateWorkspaceDefault } })} />
-                <ToggleRow label="Disable history globally" checked={settings.privacy.disableHistory} onChange={(disableHistory) => updateSettings({ privacy: { disableHistory } })} />
                 <ToggleRow label="Disable recently closed tabs" checked={settings.privacy.disableRecentlyClosedTabs} onChange={(disableRecentlyClosedTabs) => updateSettings({ privacy: { disableRecentlyClosedTabs } })} />
                 <ToggleRow label="Disable page text capture" checked={settings.privacy.disablePageTextCapture} onChange={(disablePageTextCapture) => updateSettings({ privacy: { disablePageTextCapture } })} />
                 <ToggleRow label="Disable favicons" checked={settings.privacy.disableFavicons} onChange={(disableFavicons) => updateSettings({ privacy: { disableFavicons } })} />
@@ -1483,26 +1608,27 @@ export function SettingsModal(): JSX.Element | null {
                 <ActionRow label="WebRTC leak test">
                   <VastButton variant="secondary" size="sm" onClick={() => runtime.openUrlInNewTab('https://browserleaks.com/webrtc')}><Wifi className="h-4 w-4" />Open</VastButton>
                 </ActionRow>
-                <ActionRow label="Cookies and site data" help="Remove cookies and storage for all sites now.">
-                  <VastButton variant="danger" size="sm" onClick={() => void window.vast.privacy.clearSiteData()}><Eraser className="h-4 w-4" />Clear</VastButton>
-                </ActionRow>
                 <StackedTextRow
                   label="Cookie/login exceptions (domains, comma-separated)"
                   help="These domains keep default login behavior."
                   value={settings.privacy.cookieExceptions.join(', ')}
                   onChange={(event) => updateSettings({ privacy: { cookieExceptions: event.target.value.split(/[\n,]/).map((value) => value.trim()).filter(Boolean).slice(0, 100) } })}
                 />
-                <StackedTextRow
+                <TextRow
                   label="Fingerprinting exceptions (domains, comma-separated)"
                   value={settings.privacy.fingerprintingExceptions.join(', ')}
                   onChange={(event) => updateSettings({ privacy: { fingerprintingExceptions: event.target.value.split(/[\n,]/).map((value) => value.trim()).filter(Boolean).slice(0, 100) } })}
                 />
-                <StackedTextRow
+                <TextRow
                   label="WebRTC exceptions (domains, comma-separated)"
                   value={settings.privacy.webRtcExceptions.join(', ')}
                   onChange={(event) => updateSettings({ privacy: { webRtcExceptions: event.target.value.split(/[\n,]/).map((value) => value.trim()).filter(Boolean).slice(0, 100) } })}
                 />
               </div>
+              <BrowsingDataSettings
+                clearOnExit={settings.privacy.clearOnExit}
+                onClearOnExitChange={(clearOnExit) => updateSettings({ privacy: { clearOnExit, clearCookiesOnExit: clearOnExit.includes('cookies') } })}
+              />
               <div className="mt-3.5 grid gap-3 md:grid-cols-2">
                 <div className="settings-card p-3 text-sm"><div className="text-vast-soft">History</div><div className="mt-1 text-2xl font-semibold">{historyCount}</div></div>
                 <div className="settings-card p-3 text-sm"><div className="text-vast-soft">Downloads</div><div className="mt-1 text-2xl font-semibold">{downloadCount}</div></div>
@@ -1610,20 +1736,12 @@ export function SettingsModal(): JSX.Element | null {
               </div>
               <div className="settings-rows">
                 <ToggleRow
-                  label="Offer to save passwords"
-                  help="After you sign in, Vast asks whether to save the password. Saved passwords are encrypted by your operating system."
-                  checked={settings.passwords.offerToSave}
-                  onChange={(offerToSave) => updateSettings({ passwords: { ...settings.passwords, offerToSave } })}
+                  label="Remember site sign-ins"
+                  help="When a site asks for a username and password in Vast's sign-in dialog, Remember saves them, encrypted by your operating system, and fills them next time. Passwords on web pages are left to your password-manager extension."
+                  checked={settings.passwords.siteSignIns}
+                  onChange={(siteSignIns) => updateSettings({ passwords: { ...settings.passwords, siteSignIns } })}
                 />
-                <ToggleRow
-                  label="Show saved passwords under login fields"
-                  help="Pick an account to fill the username and password."
-                  checked={settings.passwords.autofill}
-                  onChange={(autofill) => updateSettings({ passwords: { ...settings.passwords, autofill } })}
-                />
-                <ActionRow label="Passwords" help="See, edit, import or export saved passwords.">
-                  <VastButton variant="secondary" size="sm" onClick={() => { runtime.openUrlInNewTab(INTERNAL_PASSWORDS_URL); setOpen(false) }}>Manage</VastButton>
-                </ActionRow>
+                <SiteSignInsSettings />
                 <ToggleRow
                   label="HTTPS-only mode"
                   help="Prefer encrypted connections for site requests."
@@ -1681,8 +1799,8 @@ export function SettingsModal(): JSX.Element | null {
                 <ActionRow label="Diagnostics & Site Data" help="Inspect storage and permissions per site.">
                   <VastButton variant="secondary" size="sm" onClick={() => runtime.openUrlInNewTab(INTERNAL_DIAGNOSTICS_URL)}><Database className="h-4 w-4" />Open</VastButton>
                 </ActionRow>
-                <ActionRow label="Cached site data" help="Remove caches and storage kept for sites.">
-                  <VastButton variant="secondary" size="sm" onClick={() => void window.vast.privacy.clearSiteData()}><Eraser className="h-4 w-4" />Clear</VastButton>
+                <ActionRow label="Browsing data" help="Delete cookies, caches, history and more, or clear them when Vast closes.">
+                  <VastButton variant="secondary" size="sm" data-testid="settings-open-browsing-data" onClick={() => setActiveSection('Privacy')}><Eraser className="h-4 w-4" />Choose</VastButton>
                 </ActionRow>
                 <SelectRow label="Camera" help="Default permission sites receive for the camera." value={settings.security.permissionCamera} onChange={(permissionCamera: PermissionSetting) => updateSettings({ security: { ...settings.security, permissionCamera } })} options={permissionOptions} />
                 <SelectRow label="Microphone" value={settings.security.permissionMicrophone} onChange={(permissionMicrophone: PermissionSetting) => updateSettings({ security: { ...settings.security, permissionMicrophone } })} options={permissionOptions} />
@@ -1698,11 +1816,17 @@ export function SettingsModal(): JSX.Element | null {
                 <SelectRow label="USB, HID and serial devices" help="Sites ask to connect to a device you choose. Allow still shows the device chooser." value={settings.security.permissionDevices} onChange={(permissionDevices: PermissionSetting) => updateSettings({ security: { ...settings.security, permissionDevices } })} options={permissionOptions} />
               </div>
               <div className="settings-card mt-3.5">
-                <h3 className="settings-card-title">Per-site permissions</h3>
-                {(settings.security.sitePermissions ?? []).length === 0 ? (
-                  <div className="text-xs leading-5 text-vast-soft">No per-site permission overrides saved.</div>
+                <div className="settings-card-head">
+                  <h3 className="settings-card-title">Per-site permissions</h3>
+                  {sitePermissionCount > 0 && (
+                    <SettingsDisclosureToggle open={sitePermissionList.open} count={sitePermissionCount} regionId={sitePermissionList.regionId} onToggle={sitePermissionList.toggle} label={sitePermissionCount === 1 ? 'per-site permission' : 'per-site permissions'} />
+                  )}
+                </div>
+                {sitePermissionCount === 0 ? (
+                  <div className="mt-3 text-xs leading-5 text-vast-soft">No per-site permission overrides saved.</div>
                 ) : (
-                  <div className="settings-rows">
+                  <SettingsDisclosureRegion open={sitePermissionList.open} regionId={sitePermissionList.regionId}>
+                  <div className="settings-rows settings-disclosure-list">
                     {(settings.security.sitePermissions ?? []).map((item) => (
                       <div key={`${item.origin}-${item.workspaceId ?? 'shared'}-${item.permission}-${item.embeddingOrigin ?? ''}`} className="settings-row">
                         <span className="settings-row-label min-w-0 truncate" title={item.embeddingOrigin ? `${item.origin} on ${item.embeddingOrigin}` : item.origin}>
@@ -1727,6 +1851,7 @@ export function SettingsModal(): JSX.Element | null {
                       </div>
                     ))}
                   </div>
+                  </SettingsDisclosureRegion>
                 )}
               </div>
             </section>
@@ -1787,27 +1912,62 @@ export function SettingsModal(): JSX.Element | null {
                 ))}
                 <ToggleRow label="Restore previous session" checked={settings.restorePreviousSession} onChange={(restorePreviousSession) => updateSettings({ restorePreviousSession })} />
                 <ToggleRow label="Hibernate inactive tabs" checked={settings.hibernateInactiveTabs} onChange={(hibernateInactiveTabs) => updateSettings({ hibernateInactiveTabs })} />
+                <ActionRow
+                  label="Default browser"
+                  help={defaultBrowserStatus?.supported === false
+                    ? defaultBrowserStatus.message
+                    : defaultBrowserMessage || 'Register Vast and select it for HTTP and HTTPS in Windows Default Apps.'}
+                >
+                  <VastButton
+                    variant="secondary"
+                    size="sm"
+                    data-testid="settings-default-browser"
+                    onClick={() => void openDefaultBrowserSetup()}
+                    disabled={settingDefaultBrowser || defaultBrowserStatus?.supported === false}
+                  >
+                    <MonitorCheck className="h-4 w-4" />
+                    {settingDefaultBrowser ? 'Opening...' : 'Set as default'}
+                  </VastButton>
+                </ActionRow>
               </div>
-              <div className="settings-default-browser-panel">
-                <div className="settings-rows">
-                  <ActionRow label="Default browser" help="Register Vast and pick it for web links in Windows.">
+            </section>
+
+            <section id="Downloads" className="settings-section" hidden={!sectionVisible('Downloads')}>
+              <div className="settings-page-head">
+                <h2>Downloads</h2>
+              </div>
+              <div className="settings-rows">
+                <div className="settings-row">
+                  <span className="settings-row-label">
+                    Download folder
+                    <span className="settings-row-sub [overflow-wrap:anywhere]">
+                      {settings.downloads.directory || defaultDownloadDirectory || 'System Downloads folder'}
+                    </span>
+                  </span>
+                  <span className="settings-row-control flex-wrap">
+                    {settings.downloads.directory && (
+                      <VastButton variant="ghost" size="sm" disabled={choosingDownloadDirectory} onClick={() => void saveDownloadSettings({ directory: '' })}>
+                        Use default
+                      </VastButton>
+                    )}
                     <VastButton
                       variant="secondary"
                       size="sm"
-                      onClick={() => void openDefaultBrowserSetup()}
-                      disabled={settingDefaultBrowser || defaultBrowserStatus?.supported === false}
+                      aria-label="Change download folder"
+                      disabled={choosingDownloadDirectory}
+                      onClick={() => void chooseDownloadDirectory()}
                     >
-                      <MonitorCheck className="h-4 w-4" />
-                      <span>{settingDefaultBrowser ? 'Opening Windows Default Apps...' : 'set browser as default'}</span>
+                      Change
                     </VastButton>
-                  </ActionRow>
+                  </span>
                 </div>
-                <div className="settings-default-browser-note">
-                  {defaultBrowserStatus?.supported === false
-                    ? defaultBrowserStatus.message
-                    : defaultBrowserMessage || 'Register Vast and open Windows Default Apps to select it for HTTP and HTTPS.'}
-                </div>
+                <ToggleRow
+                  label="Ask where to save each file"
+                  checked={settings.downloads.askWhereToSave}
+                  onChange={(askWhereToSave) => void saveDownloadSettings({ askWhereToSave })}
+                />
               </div>
+              {downloadSettingsError && <p className="mt-2 text-xs text-vast-soft" role="alert">{downloadSettingsError}</p>}
             </section>
 
             <section id="Automation" className="settings-section" hidden={!sectionVisible('Automation')}>

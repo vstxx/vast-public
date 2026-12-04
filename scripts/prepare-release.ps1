@@ -165,7 +165,7 @@ if ($SplitStableFeed) {
     throw 'Pinned public 0.4.2 update feed differs from the published checksum.'
   }
 }
-Assert-File (Join-Path $UpdaterRoot 'VastUpdater.ps1')
+Assert-File (Join-Path $UpdaterRoot 'vast-updater.exe')
 Assert-File $UpdaterConfigPath
 Assert-File (Join-Path $UpdaterRoot "VastUpdater-$Version.exe")
 
@@ -263,7 +263,7 @@ $bundleStage = Join-Path $ReleaseRoot ".bundle-$Version"
 Reset-Directory $bundleStage
 New-Item -ItemType Directory -Path (Join-Path $bundleStage "Vast-$Version"), (Join-Path $bundleStage 'Updater') -Force | Out-Null
 Copy-Item -LiteralPath $RuntimePayload -Destination (Join-Path $bundleStage "Vast-$Version\win-unpacked") -Recurse -Force
-Copy-Item -LiteralPath (Join-Path $UpdaterRoot 'VastUpdater.ps1') -Destination (Join-Path $bundleStage 'Updater\VastUpdater.ps1') -Force
+Copy-Item -LiteralPath (Join-Path $UpdaterRoot 'vast-updater.exe') -Destination (Join-Path $bundleStage 'Updater\vast-updater.exe') -Force
 Copy-Item -LiteralPath $VersionedUpdaterConfigPath -Destination (Join-Path $bundleStage 'Updater\updater.config.json') -Force
 if (Test-Path -LiteralPath (Join-Path $UpdaterRoot 'README.md')) {
   Copy-Item -LiteralPath (Join-Path $UpdaterRoot 'README.md') -Destination (Join-Path $bundleStage 'Updater\README.md') -Force
@@ -273,7 +273,8 @@ $updateZip = Join-Path $DownloadsRoot "Vast-$Version-update.zip"
 if (Test-Path -LiteralPath $updateZip) {
   Remove-Item -LiteralPath $updateZip -Force
 }
-Compress-Archive -Path (Join-Path $bundleStage '*') -DestinationPath $updateZip -CompressionLevel Optimal
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[System.IO.Compression.ZipFile]::CreateFromDirectory($bundleStage, $updateZip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 Remove-Item -LiteralPath $bundleStage -Recurse -Force
 
 $zipItem = Get-Item -LiteralPath $updateZip
@@ -295,7 +296,7 @@ $downloadManifest = [pscustomobject]@{
     remoteUrl = $remotePackageUrl
     sha256 = $zipSha256
     size = $zipItem.Length
-    entrypoint = 'Updater/VastUpdater.ps1'
+    entrypoint = 'Updater/vast-updater.exe'
     configPath = 'Updater/updater.config.json'
     payloadPath = "Vast-$Version/win-unpacked"
   }
@@ -365,13 +366,13 @@ https://github.com/vstxx/vast-public/releases/download/v1.1.0/update-manifest.js
 
 - Downloads the manifest and update bundle into `%LOCALAPPDATA%\Vast\UpdaterDownloads\1.1.0`.
 - Verifies the downloaded bundle SHA-256 before extraction.
-- Extracts to a temporary folder and runs the downloaded `VastUpdater.ps1`.
-- The downloaded updater detects install paths, backs up critical user data, preserves profiles/settings/bookmarks, repairs same-version runtime drift, and rolls back failed file copies. Use `-BackupRoot` to place the backup on another drive.
-- The downloaded updater reads `%APPDATA%\Vast\data-root.json` and preserves a configured custom Vast data directory before falling back to default/legacy data roots.
+- Extracts the bundle with path, link and size checks, then applies it in place. No downloaded program or script is run.
+- The updater detects install paths, backs up critical user data, preserves profiles/settings/bookmarks, repairs same-version runtime drift, and rolls back failed file copies. Use `-BackupRoot` to place the backup on another drive.
+- The updater reads `%APPDATA%\Vast\data-root.json` and preserves a configured custom Vast data directory before falling back to default/legacy data roots.
 - Writes bootstrapper logs to `%LOCALAPPDATA%\Vast\UpdaterLogs\VastUpdaterBootstrapper-1.1.0.log`.
 - The production updater writes logs to `%LOCALAPPDATA%\Vast\UpdaterLogs\VastUpdater-1.1.0.log`.
 
-The legacy script launcher remains in this folder for diagnostics, but the supported distributable updater is the generated single-file updater EXE.
+`vast-updater.exe update` in the bundle's `Updater` folder applies an extracted bundle offline with the same options; the supported distributable updater is the generated single-file updater EXE.
 '@ | Set-Content -LiteralPath (Join-Path $UpdaterRoot 'README.md') -Encoding UTF8
 
 foreach ($publicUpdaterScriptLauncher in @(
@@ -465,8 +466,8 @@ The release manifest records the distribution channel and signature policy. For 
 2. The default hosted URL uses the separate public release repo: `https://github.com/vstxx/vast-public/releases/download/v1.1.0/update-manifest.json`.
 3. The manifest points to `Vast-1.1.0-update.zip` in the same GitHub release asset set.
 4. The updater downloads the ZIP, verifies SHA-256, and extracts it under `%LOCALAPPDATA%\Vast\UpdaterDownloads\1.1.0`.
-5. The bootstrapper launches the downloaded `Updater/VastUpdater.ps1` with `-TargetVersion 1.1.0`, manifest config, payload path, and user pass-through arguments.
-6. The PowerShell updater performs install detection, process handling, user-data backup, runtime replacement, rollback, and registry metadata update.
+5. The bootstrapper applies the extracted payload itself with `-TargetVersion 1.1.0`, the bundle's updater config and the user's pass-through arguments.
+6. The updater (tools/vast-updater, Rust) performs install detection, process handling, user-data backup, runtime replacement, rollback, and registry metadata update.
 
 ## Distribution
 

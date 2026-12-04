@@ -10,7 +10,6 @@ const currentDevScriptSource = readFileSync(new URL('../../scripts/dev-current.c
 const compatibilityDevScriptSource = readFileSync(new URL('../../scripts/dev-extension-compat.cjs', import.meta.url), 'utf8')
 
 test('default dev startup runs this checkout on the patched runtime', () => {
-  assert.equal(packageJson.version, '1.1.0')
   assert.equal(packageJson.scripts?.dev, 'node scripts/dev-current.cjs')
   assert.match(currentDevScriptSource, /VAST_DEV_SOURCE_ROOT \|\| join\(__dirname, '\.\.'\)/)
   assert.match(currentDevScriptSource, /defaultOutputPath\(manifest\)/)

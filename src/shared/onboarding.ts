@@ -35,6 +35,7 @@ export function profileShowsEstablishedUse(data: Pick<PersistedData, 'history' |
 
 /** Accent swatches shown by onboarding; mirrors the canonical default accent. */
 export const ONBOARDING_ACCENTS: ReadonlyArray<{ id: string; value: string }> = [
+  { id: 'graphite', value: '#757575' },
   { id: 'lilac', value: '#d1a3ff' },
   { id: 'violet', value: '#9f7aea' },
   { id: 'sky', value: '#74cfff' },

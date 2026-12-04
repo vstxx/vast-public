@@ -13,6 +13,7 @@ const CLOSE_FLUSH_TIMEOUT_MS = 5_000
 export class WindowCloseCoordinator {
   private readonly pending = new Map<string, PendingClose>()
   private readonly installed = new Set<number>()
+  onCancelled?: () => void
 
   install(window: BrowserWindow): void {
     if (this.installed.has(window.id)) return
@@ -24,7 +25,10 @@ export class WindowCloseCoordinator {
       event.preventDefault()
       closing = true
       void this.closeAfterFlush(window).finally(() => {
-        if (!window.isDestroyed()) closing = false
+        if (!window.isDestroyed()) {
+          closing = false
+          this.onCancelled?.()
+        }
       })
     })
     window.once('closed', () => {

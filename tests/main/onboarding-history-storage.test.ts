@@ -6,6 +6,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { profileStorageFixture as fixture } from '../fixtures/profile-storage.ts'
+import { mergeImportCandidate } from '../../src/main/import/import-merge.ts'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
 
@@ -18,6 +19,70 @@ function profile(overrides: Record<string, unknown>): any {
 const visits = (count: number) => Array.from({ length: count }, (_, index) => ({
   id: `h${index}`, title: `Page ${index}`, url: `https://example.com/${index}`, visitCount: 1, lastVisitedAt: 1_700_000_000_000 + index
 }))
+
+test('cover history preserves stored visits and rejects a stale window write across restart', async () => {
+  const item = await fixture()
+  try {
+    const storage = item.storage
+    const initial = await storage.loadData()
+    const workspaceId = initial.activeWorkspaceId
+    const original = { ...visits(1)[0], workspaceId }
+    const unrelated = { ...visits(2)[1], lastVisitedAt: original.lastVisitedAt - 1 }
+    const before = await storage.mutateProfileData((current: any) => ({ ...current, history: [original, unrelated] }))
+    const cover = { mode: 'cover', cover: { routine: 'learning', language: 'pl', days: 14, generation: null } }
+    await storage.setWorkspaceHistoryPolicy(workspaceId, cover)
+    const stale = { ...original, url: 'https://stale-window.test/', visitCount: 2 }
+    let corrected
+    await storage.commitRendererProfileMutation(item.mutations.diffRendererProfile(before, { ...before, history: [stale] }), undefined, (history: unknown) => { corrected = history })
+    assert.deepEqual(JSON.parse(JSON.stringify(corrected)), [original, unrelated], 'the rejected visit cannot evict other rows')
+    await storage.commitImportData('cover-history-import', (current: any) => {
+      const merged = mergeImportCandidate(current, {
+        sourceId: 'chrome', profileId: 'import-fixture', bookmarks: [], extensions: [],
+        history: [{ title: 'Imported visit', url: original.url, visitCount: 3, lastVisitedAt: original.lastVisitedAt + 1 }],
+        categories: { bookmarks: { status: 'empty' }, history: { status: 'ready' }, extensions: { status: 'empty' } }
+      }, ['history'])
+      return {
+        data: merged.data,
+        receipt: { operationId: 'cover-history-import', sourceId: 'chrome', profileId: 'import-fixture', committedAt: 1, counts: merged.counts }
+      }
+    })
+    const restarted = await item.reloadStorage()
+    const saved = await restarted.loadData()
+    assert.deepEqual(JSON.parse(JSON.stringify(saved.workspaces[0].historyPolicy)), cover)
+    assert.deepEqual(JSON.parse(JSON.stringify(saved.history.slice(1))), [original, unrelated])
+    assert.equal(saved.history[0].title, 'Imported visit')
+    assert.equal(saved.importState.receipt.counts.history.added, 1)
+    await restarted.commitRendererProfileMutation(item.mutations.diffRendererProfile(saved, { ...saved, history: saved.history.filter((entry: any) => entry.id !== unrelated.id) }))
+    await restarted.setWorkspaceHistoryPolicy(workspaceId, { mode: 'record', cover: cover.cover })
+    assert.deepEqual(JSON.parse(JSON.stringify((await restarted.loadData()).history[1])), original)
+    const paused = await restarted.loadData()
+    await restarted.setWorkspaceHistoryPolicy(workspaceId, cover)
+    await restarted.commitRendererProfileMutation(item.mutations.diffRendererProfile(paused, { ...paused, history: [paused.history[0]] }))
+    assert.equal((await restarted.loadData()).history.length, 1, 'explicit deletion of a paused row persists')
+  } finally { await item.cleanup() }
+})
+
+test('legacy Cover History migrates once and removes only entries matching the old generator', async () => {
+  const item = await fixture()
+  try {
+    const data = structuredClone(item.constants.DEFAULT_DATA)
+    const { title, url } = item.constants.FAKE_HISTORY_SEEDS[0]
+    const decoy = { ...visits(1)[0], id: 'history-l2ph0g00-decoy123', title, url,
+      favicon: `https://www.google.com/s2/favicons?domain_url=${encodeURIComponent(url)}&sz=32` }
+    const ambiguous = { ...decoy, id: 'history-l2ph0g00-actual12', favicon: 'https://www.facebook.com/favicon.ico' }
+    data.history = [decoy, ambiguous]
+    data.settings.privacy.fakeHistoryEnabled = true
+    await fs.writeFile(join(item.directory, 'vast-data.json'), JSON.stringify(data))
+    const migrated = await item.storage.loadData()
+    assert.deepEqual(JSON.parse(JSON.stringify(migrated.history)), [ambiguous])
+    assert.equal(migrated.settings.privacy.fakeHistoryEnabled, false)
+    const policy = migrated.workspaces[0].historyPolicy
+    assert.equal(policy.mode, 'cover')
+    assert.ok(policy.cover.generation.seed)
+    const reloaded = await item.reloadStorage()
+    assert.deepEqual(JSON.parse(JSON.stringify((await reloaded.loadData()).workspaces[0].historyPolicy)), JSON.parse(JSON.stringify(policy)))
+  } finally { await item.cleanup() }
+})
 
 test('profiles without an onboarding record are onboarded, never pushed into setup', async () => {
   const item = await fixture()

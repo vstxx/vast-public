@@ -22,6 +22,7 @@ const MAX_ATTEMPTS = 3
 const RETRY_BASE_MS = 600
 const STORAGE_HEADROOM = 1.5
 const PROGRESS_STEP = 256 * 1024
+const DOWNLOAD_IDLE_MS = 30_000
 
 interface InstalledEntry {
   pairKey: string
@@ -36,9 +37,12 @@ interface InstalledEntry {
 }
 
 export class ModelError extends Error {
-  constructor(message: string, readonly code: 'cancelled' | 'network' | 'integrity' | 'storage' | 'missing') {
+  readonly code: 'cancelled' | 'network' | 'integrity' | 'storage' | 'missing'
+
+  constructor(message: string, code: ModelError['code']) {
     super(message)
     this.name = 'ModelError'
+    this.code = code
   }
 }
 
@@ -56,6 +60,7 @@ async function sha256(bytes: BufferSource): Promise<string> {
 }
 
 function wait(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(new ModelError('Download cancelled', 'cancelled'))
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       signal.removeEventListener('abort', abort)
@@ -70,10 +75,14 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 export class ModelStore {
-  private readonly downloads = new Map<string, { promise: Promise<void>; controller: AbortController; loaded: number; total: number }>()
+  private readonly downloads = new Map<string, { promise: Promise<void>; controller: AbortController; pair: CatalogPair; loaded: number; total: number }>()
+  private mutations = Promise.resolve()
   private persistenceAsked = false
+  private readonly onProgress: (progress: DownloadProgress) => void
 
-  constructor(private readonly onProgress: (progress: DownloadProgress) => void) {}
+  constructor(onProgress: (progress: DownloadProgress) => void) {
+    this.onProgress = onProgress
+  }
 
   get activeDownloads(): number {
     return this.downloads.size
@@ -96,6 +105,12 @@ export class ModelStore {
 
   private async writeManifest(value: Record<string, InstalledEntry>): Promise<void> {
     await (await caches.open(META)).put(INSTALLED_KEY, new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } }))
+  }
+
+  private mutate<T>(write: () => Promise<T>): Promise<T> {
+    const operation = this.mutations.then(write)
+    this.mutations = operation.then(() => undefined, () => undefined)
+    return operation
   }
 
   // Installed means: recorded for this engine generation, recorded with the catalog's own hashes,
@@ -150,9 +165,9 @@ export class ModelStore {
   download(pair: CatalogPair): Promise<void> {
     const key = pairKey(pair.source, pair.target)
     const running = this.downloads.get(key)
-    if (running) return running.promise
+    if (running && !running.controller.signal.aborted) return running.promise
     const controller = new AbortController()
-    const entry = { controller, loaded: 0, total: pairDownloadBytes(pair), promise: Promise.resolve() }
+    const entry = { controller, pair, loaded: 0, total: pairDownloadBytes(pair), promise: Promise.resolve() }
     entry.promise = this.downloadPair(pair, key, controller.signal, (loaded) => {
       entry.loaded = loaded
     }).then(
@@ -162,7 +177,9 @@ export class ModelStore {
         this.onProgress({ pairKey: key, loadedBytes: entry.loaded, totalBytes: entry.total, phase: cancelled ? 'cancelled' : 'error', error: error instanceof Error ? error.message : String(error) })
         throw error
       }
-    ).finally(() => this.downloads.delete(key))
+    ).finally(() => {
+      if (this.downloads.get(key) === entry) this.downloads.delete(key)
+    })
     this.downloads.set(key, entry)
     return entry.promise
   }
@@ -178,9 +195,14 @@ export class ModelStore {
     const total = pairDownloadBytes(pair)
     await this.assertRoom(pairDiskBytes(pair))
     this.askForPersistence()
+    await this.mutations
     const cache = await caches.open(MODELS)
+    const assertActive = () => {
+      if (signal.aborted) throw new ModelError('Download cancelled', 'cancelled')
+    }
     let before = 0
     for (const file of Object.values(pair.files) as CatalogFile[]) {
+      assertActive()
       const existing = await cache.match(fileKey(file))
       if (existing && Number(existing.headers.get('content-length')) === file.bytes) {
         before += file.gzipBytes
@@ -196,41 +218,56 @@ export class ModelStore {
       })
       this.onProgress({ pairKey: key, loadedBytes: before + file.gzipBytes, totalBytes: total, phase: 'store' })
       try {
-        await cache.put(fileKey(file), new Response(bytes, { headers: { 'content-type': 'application/octet-stream', 'content-length': String(bytes.byteLength) } }))
+        await this.mutate(async () => {
+          assertActive()
+          await cache.put(fileKey(file), new Response(bytes, { headers: { 'content-type': 'application/octet-stream', 'content-length': String(bytes.byteLength) } }))
+        })
       } catch (error) {
+        assertActive()
         throw new ModelError(`Could not store ${file.name}: ${error instanceof Error ? error.message : String(error)}`, 'storage')
       }
       before += file.gzipBytes
     }
-    if (signal.aborted) throw new ModelError('Download cancelled', 'cancelled')
-    const manifest = await this.manifest()
-    manifest[key] = {
-      pairKey: key,
-      source: pair.source,
-      target: pair.target,
-      version: pair.version,
-      engineRelease: ENGINE_RELEASE,
-      modelMajor: MODEL_MAJOR,
-      files: Object.fromEntries(Object.entries(pair.files).map(([type, file]) => [type, file!.sha256])),
-      bytes: pairDiskBytes(pair),
-      installedAt: Date.now()
-    }
-    await this.writeManifest(manifest)
+    await this.mutate(async () => {
+      const manifest = await this.manifest()
+      assertActive()
+      manifest[key] = {
+        pairKey: key,
+        source: pair.source,
+        target: pair.target,
+        version: pair.version,
+        engineRelease: ENGINE_RELEASE,
+        modelMajor: MODEL_MAJOR,
+        files: Object.fromEntries(Object.entries(pair.files).map(([type, file]) => [type, file!.sha256])),
+        bytes: pairDiskBytes(pair),
+        installedAt: Date.now()
+      }
+      await this.writeManifest(manifest)
+    })
   }
 
   private async fetchVerified(file: CatalogFile, signal: AbortSignal, onBytes: (received: number) => void): Promise<Uint8Array<ArrayBuffer>> {
     let lastError: unknown = null
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
       if (signal.aborted) throw new ModelError('Download cancelled', 'cancelled')
+      const timeout = new AbortController()
+      const expire = () => timeout.abort()
+      let timer = setTimeout(expire, DOWNLOAD_IDLE_MS)
       try {
-        return await this.fetchOnce(file, signal, onBytes)
+        return await this.fetchOnce(file, AbortSignal.any([signal, timeout.signal]), (received) => {
+          clearTimeout(timer)
+          timer = setTimeout(expire, DOWNLOAD_IDLE_MS)
+          onBytes(received)
+        })
       } catch (error) {
-        lastError = error
+        lastError = timeout.signal.aborted ? new ModelError(`Download of ${file.name} timed out`, 'network') : error
         if (signal.aborted) throw new ModelError('Download cancelled', 'cancelled')
         // Wrong bytes do not become right on a second try.
         if (error instanceof ModelError && error.code === 'integrity') throw error
-        if (attempt < MAX_ATTEMPTS - 1) await wait(RETRY_BASE_MS * 2 ** attempt, signal)
+      } finally {
+        clearTimeout(timer)
       }
+      if (attempt < MAX_ATTEMPTS - 1) await wait(RETRY_BASE_MS * 2 ** attempt, signal)
     }
     throw lastError instanceof ModelError ? lastError : new ModelError(`Download of ${file.name} failed: ${lastError instanceof Error ? lastError.message : String(lastError)}`, 'network')
   }
@@ -277,27 +314,31 @@ export class ModelStore {
 
   async deletePair(key: string, pair?: CatalogPair): Promise<boolean> {
     this.cancel(key)
-    const manifest = await this.manifest()
-    const entry = manifest[key]
-    const cache = await caches.open(MODELS)
-    const shas = new Set([...Object.values(entry?.files ?? {}), ...Object.values(pair?.files ?? {}).map((file) => file!.sha256)])
-    // A file another installed pair still references stays (pairs never share files today, but the
-    // catalog does not promise that).
-    for (const [other, value] of Object.entries(manifest)) {
-      if (other === key) continue
-      for (const sha of Object.values(value.files)) shas.delete(sha)
-    }
-    for (const sha of shas) await cache.delete(`${KEY_ORIGIN}/models/${sha}`)
-    if (!entry) return false
-    delete manifest[key]
-    await this.writeManifest(manifest)
-    return true
+    return this.mutate(async () => {
+      const manifest = await this.manifest()
+      const entry = manifest[key]
+      const shas = new Set([...Object.values(entry?.files ?? {}), ...Object.values(pair?.files ?? {}).map((file) => file!.sha256)])
+      delete manifest[key]
+      for (const value of Object.values(manifest)) {
+        for (const sha of Object.values(value.files)) shas.delete(sha)
+      }
+      for (const [other, download] of this.downloads) {
+        if (other === key || download.controller.signal.aborted) continue
+        for (const file of Object.values(download.pair.files)) shas.delete(file!.sha256)
+      }
+      if (entry) await this.writeManifest(manifest)
+      const cache = await caches.open(MODELS)
+      for (const sha of shas) await cache.delete(`${KEY_ORIGIN}/models/${sha}`)
+      return Boolean(entry)
+    })
   }
 
   async deleteAll(): Promise<void> {
     for (const entry of this.downloads.values()) entry.controller.abort()
-    await caches.delete(MODELS)
-    await caches.delete(META)
+    await this.mutate(async () => {
+      await caches.delete(META)
+      await caches.delete(MODELS)
+    })
   }
 
   async usage(): Promise<{ usage: number | null; quota: number | null }> {

@@ -2,7 +2,7 @@ import semver from 'semver'
 import { canonicalJson, createEd25519Signer, createVextPackage, sha256Hex, VEXT_LIMITS, VEXT_VERSION } from '../../src/shared/vext-format.ts'
 import { createHubSignerProofPayload, parseHubSignerProof, type HubSignerProof } from '../../src/shared/hub-signer-proof.ts'
 import { permissionEscalation, type ExtensionPermissionSnapshot, type SignedVastHubReleaseDescriptor, type VastHubReleaseDescriptor } from '../../src/shared/extension-marketplace.ts'
-import { dashboardPage, detailPage, homePage, legalPage, messagePage, publisherHomePage, reportPage, reportReviewPage, reviewPage, type CatalogViewItem, type DashboardExtension, type ExtensionReportReviewItem, type ReviewItem } from './html.ts'
+import { dashboardCreatePage, dashboardListingPage, dashboardPage, detailPage, homePage, legalPage, messagePage, publisherHomePage, reportPage, reportReviewPage, reviewPage, type CatalogViewItem, type DashboardExtension, type DashboardSection, type ExtensionReportReviewItem, type ReviewItem } from './html.ts'
 import {
   CSRF_COOKIE,
   HttpError,
@@ -36,6 +36,7 @@ import {
 } from './security.ts'
 import { assertExtensionId, parseCreateExtension, parseExtensionDataPractice, validatePublisherPackage } from './validation.ts'
 import { currentPublisherTerms, optionalLegalConfig, PUBLISHER_WARRANTY_VERSION, requireLegalConfig, requirePublisherTerms } from './legal.ts'
+import { ICLOUD_PASSWORDS_ID, iCloudListingVersion } from './icloud-listing.ts'
 
 const encoder = new TextEncoder()
 const API_JSON_LIMIT = 64 * 1024
@@ -70,7 +71,6 @@ interface CatalogRow {
   source_ref: string | null
 }
 
-const ICLOUD_PASSWORDS_ID = 'pejdijmoenmkgeppbflobdenhhabjlaj'
 const PASSWORD_MANAGER_MIN_VAST_VERSION = '0.4.1'
 const HOSTED_PASSWORD_MANAGER_IDS = ['nngceckbapebfimnlniiiahkandclblb', 'ghmbeldphafepmbegfdlkpapadhbakde'] as const
 const PASSWORD_MANAGER_IDS = new Set<string>([...HOSTED_PASSWORD_MANAGER_IDS, ICLOUD_PASSWORDS_ID])
@@ -84,7 +84,6 @@ const ICLOUD_PASSWORDS_ITEM = Object.freeze({
   publisher: { id: 'publisher_upstreamappleinc', name: 'Apple', verified: false },
   category: 'password-managers',
   kind: 'chrome' as const,
-  version: '3.3.0',
   updatedAt: '2026-03-31T00:00:00.000Z',
   downloads: 0,
   distribution: 'upstream' as const,
@@ -119,11 +118,12 @@ function iconField(env: Env, id: string, iconKey: string | null): { iconUrl?: st
   return file ? { iconUrl: `${publicOrigin(env)}/extension-icons/${file}` } : {}
 }
 
-function iCloudApiItem(env: Env): Record<string, unknown> {
-  return { ...ICLOUD_PASSWORDS_ITEM, ...iconField(env, ICLOUD_PASSWORDS_ID, null) }
+async function iCloudApiItem(env: Env): Promise<Record<string, unknown>> {
+  const version = await iCloudListingVersion(publicOrigin(env))
+  return { ...ICLOUD_PASSWORDS_ITEM, version, ...iconField(env, ICLOUD_PASSWORDS_ID, null) }
 }
 
-function iCloudViewItem(env: Env): CatalogViewItem {
+async function iCloudViewItem(env: Env): Promise<CatalogViewItem> {
   return {
     id: ICLOUD_PASSWORDS_ITEM.id,
     slug: ICLOUD_PASSWORDS_ITEM.slug,
@@ -132,7 +132,7 @@ function iCloudViewItem(env: Env): CatalogViewItem {
     publisherName: ICLOUD_PASSWORDS_ITEM.publisher.name,
     category: ICLOUD_PASSWORDS_ITEM.category,
     kind: ICLOUD_PASSWORDS_ITEM.kind,
-    version: ICLOUD_PASSWORDS_ITEM.version,
+    version: await iCloudListingVersion(publicOrigin(env)),
     downloads: ICLOUD_PASSWORDS_ITEM.downloads,
     dataPractice: 'undisclosed',
     remoteServices: '',
@@ -316,21 +316,22 @@ async function publicCatalog(request: Request, env: Env): Promise<Response> {
   const includeICloud = includePasswordManagers && iCloudMatches(url)
   const databaseOffset = Math.max(0, (page - 1) * CATALOG_PAGE_SIZE - (includeICloud ? 1 : 0))
   const databaseLimit = page === 1 && includeICloud ? CATALOG_PAGE_SIZE - 1 : CATALOG_PAGE_SIZE
-  const [{ rows, total }, featured, categoryList] = await Promise.all([
+  const [{ rows, total }, featured, categoryList, upstream] = await Promise.all([
     catalogRows(env, url, databaseLimit, databaseOffset, includePasswordManagers, includeTranslator),
     env.DB.prepare(`SELECT e.id,e.slug,e.name,e.summary,e.description,e.category,e.kind,e.updated_at,e.homepage,e.source_url,e.icon_key,e.data_practice,e.privacy_policy_url,e.remote_services,e.attribution_name,e.attribution_url,e.license_spdx,e.source_ref,p.id publisher_id,p.publisher_name,p.verified,r.version,r.permissions_snapshot,COALESCE(d.count,0) downloads FROM extensions e JOIN publishers p ON p.id=e.publisher_id JOIN releases r ON r.id=e.current_release_id LEFT JOIN download_counters d ON d.extension_id=e.id WHERE e.status='published' AND r.status='published'${catalogCompatibilityFilter(includePasswordManagers, includeTranslator)} ORDER BY COALESCE(d.count,0) DESC,e.updated_at DESC LIMIT 6`).all<CatalogRow>(),
-    categories(env)
+    categories(env),
+    includeICloud ? iCloudApiItem(env) : null
   ])
   const items = rows.map((row) => catalogItem(row, env))
-  if (page === 1 && includeICloud) items.unshift(iCloudApiItem(env))
-  const featuredItems = [...(includeICloud ? [iCloudApiItem(env)] : []), ...featured.results.map((row) => catalogItem(row, env))].slice(0, 6)
+  if (page === 1 && upstream) items.unshift(upstream)
+  const featuredItems = [...(upstream ? [upstream] : []), ...featured.results.map((row) => catalogItem(row, env))].slice(0, 6)
   return json({ items, page, pageSize: CATALOG_PAGE_SIZE, total: total + (includeICloud ? 1 : 0), featured: featuredItems, categories: categoryList }, { headers: { 'cache-control': 'no-store' } })
 }
 
 async function extensionDetails(request: Request, env: Env, id: string): Promise<Response> {
   assertClientAvailable(request, id)
   if (id === ICLOUD_PASSWORDS_ID) return json({
-    ...iCloudApiItem(env),
+    ...await iCloudApiItem(env),
     description: ICLOUD_PASSWORDS_DESCRIPTION,
     homepage: ICLOUD_PASSWORDS_HOMEPAGE,
     sourceUrl: ICLOUD_PASSWORDS_SOURCE_URL,
@@ -809,20 +810,51 @@ async function servePackage(request: Request, env: Env, key: string): Promise<Re
 }
 
 async function dashboard(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url)
   const session = await optionalSession(request, env)
-  if (!session) return secureResponse(Response.redirect(`${publicOrigin(env)}/auth/github/start?return=%2Fdashboard`, 302))
-  const listings = (await env.DB.prepare(`SELECT e.id,e.name,e.slug,e.status,e.data_practice,e.privacy_policy_url,e.remote_services FROM extensions e JOIN extension_owners o ON o.extension_id=e.id WHERE o.publisher_id=?1 ORDER BY e.updated_at DESC`).bind(session.publisher.id).all<{ id: string; name: string; slug: string; status: string; data_practice: 'undisclosed' | 'local-only' | 'external-processing'; privacy_policy_url: string | null; remote_services: string }>()).results
-  const output: DashboardExtension[] = []
-  for (const listing of listings) {
-    const releases = (await env.DB.prepare('SELECT id,version,status,created_at FROM releases WHERE extension_id=?1 ORDER BY created_at DESC').bind(listing.id).all<{ id: string; version: string; status: string; created_at: string }>()).results
-    output.push({ id: listing.id, name: listing.name, slug: listing.slug, status: listing.status, dataPractice: listing.data_practice, privacyPolicyUrl: listing.privacy_policy_url ?? undefined, remoteServices: listing.remote_services, releases: releases.map((release) => ({ id: release.id, version: release.version, status: release.status, createdAt: release.created_at })) })
-  }
+  if (!session) return secureResponse(Response.redirect(`${publicOrigin(env)}/auth/github/start?return=${encodeURIComponent(safeReturnPath(url.pathname + url.search))}`, 302))
   let termsAccepted = false
   if (optionalLegalConfig(env)) {
     const terms = await currentPublisherTerms(env)
     termsAccepted = Boolean(await env.DB.prepare('SELECT 1 accepted FROM publisher_terms_acceptances WHERE publisher_id=?1 AND terms_version=?2 AND terms_sha256=?3').bind(session.publisher.id, terms.version, terms.sha256).first())
   }
-  return html(dashboardPage(output, session, await categories(env), termsAccepted))
+  if (url.searchParams.get('new') === '1') return html(dashboardCreatePage(session, await categories(env), termsAccepted))
+
+  const selected = url.searchParams.get('extension')
+  if (selected !== null) assertExtensionId(selected)
+  const listings = (await env.DB.prepare(`SELECT e.id,e.name,e.slug,e.status,e.current_release_id,e.data_practice,e.privacy_policy_url,e.remote_services
+    FROM extensions e JOIN extension_owners o ON o.extension_id=e.id
+    WHERE o.publisher_id=?1 AND (?2 IS NULL OR e.id=?2) ORDER BY e.updated_at DESC,e.id`).bind(session.publisher.id, selected).all<{
+      id: string; name: string; slug: string; status: string; current_release_id: string | null
+      data_practice: DashboardExtension['dataPractice']; privacy_policy_url: string | null; remote_services: string
+    }>()).results
+  if (selected !== null && !listings.length) throw new HttpError(404, 'Extension was not found.')
+  const sectionName = url.searchParams.get('section')
+  const section: DashboardSection = sectionName === 'privacy' || sectionName === 'media' ? sectionName : 'releases'
+  const showHistory = selected !== null && section === 'releases'
+  const output: DashboardExtension[] = []
+  for (const listing of listings) {
+    const releases = (await env.DB.prepare(`SELECT r.id,r.version,r.status,r.created_at,
+      CASE WHEN ?2 THEN r.validation_json END validation_json,
+      CASE WHEN ?2 AND r.status IN ('changes','rejected') THEN (
+        SELECT v.note FROM submissions s JOIN submission_reviews v ON v.submission_id=s.id
+        WHERE s.release_id=r.id ORDER BY v.created_at DESC,v.rowid DESC LIMIT 1
+      ) END review_note
+      FROM releases r WHERE r.extension_id=?1 AND (?2 OR r.id=?3 OR r.id=(
+        SELECT latest.id FROM releases latest WHERE latest.extension_id=?1 ORDER BY latest.created_at DESC,latest.rowid DESC LIMIT 1
+      )) ORDER BY r.created_at DESC,r.rowid DESC`).bind(listing.id, showHistory ? 1 : 0, listing.current_release_id).all<{
+        id: string; version: string; status: string; created_at: string; validation_json: string | null; review_note: string | null
+      }>()).results
+    output.push({
+      id: listing.id, name: listing.name, slug: listing.slug, status: listing.status, currentReleaseId: listing.current_release_id ?? undefined,
+      dataPractice: listing.data_practice, privacyPolicyUrl: listing.privacy_policy_url ?? undefined, remoteServices: listing.remote_services,
+      releases: releases.map(release => ({
+        id: release.id, version: release.version, status: release.status, createdAt: release.created_at,
+        validation: release.validation_json ? parseValidationFindings(release.validation_json) : undefined, reviewNote: release.review_note ?? undefined
+      }))
+    })
+  }
+  return html(selected === null ? dashboardPage(output, session, termsAccepted) : dashboardListingPage(output[0], section, session, termsAccepted))
 }
 
 const LEGAL_COPY: Record<string, { title: string; paragraphs: string[] }> = {
@@ -972,21 +1004,25 @@ async function explore(request: Request, env: Env): Promise<Response> {
   // The public website is read-only: it lists every published extension, including the password managers,
   // regardless of any Vast version. Version gating stays on the client-facing API and install endpoints.
   const includeICloud = iCloudMatches(url)
-  const [{ rows }, categoryList, session] = await Promise.all([catalogRows(env, url, includeICloud ? CATALOG_PAGE_SIZE - 1 : CATALOG_PAGE_SIZE, 0, true, true), categories(env), optionalSession(request, env)])
+  const [{ rows }, categoryList, session, upstream] = await Promise.all([
+    catalogRows(env, url, includeICloud ? CATALOG_PAGE_SIZE - 1 : CATALOG_PAGE_SIZE, 0, true, true),
+    categories(env), optionalSession(request, env), includeICloud ? iCloudViewItem(env) : null
+  ])
   const items = rows.map((row) => catalogView(row, env))
-  if (includeICloud) items.push(iCloudViewItem(env))
+  if (upstream) items.push(upstream)
   return html(homePage(items, (url.searchParams.get('query') ?? '').slice(0, 128), categoryList, session, (url.searchParams.get('category') ?? '').slice(0, 64)), { headers: { 'cache-control': 'no-store' } })
 }
 
 async function detail(request: Request, env: Env, id: string): Promise<Response> {
   if (id === ICLOUD_PASSWORDS_ID) {
+    const [item, session] = await Promise.all([iCloudViewItem(env), optionalSession(request, env)])
     return html(detailPage({
-      ...iCloudViewItem(env),
+      ...item,
       description: ICLOUD_PASSWORDS_DESCRIPTION,
       homepage: ICLOUD_PASSWORDS_HOMEPAGE,
       sourceUrl: ICLOUD_PASSWORDS_SOURCE_URL,
       permissions: ICLOUD_PASSWORDS_PERMISSIONS
-    }, await optionalSession(request, env)), { headers: { 'cache-control': 'no-store' } })
+    }, session), { headers: { 'cache-control': 'no-store' } })
   }
   const [row, session] = await Promise.all([getCatalogRow(env, id), optionalSession(request, env)])
   if (!row) throw new HttpError(404, 'Extension was not found.')

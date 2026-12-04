@@ -1,5 +1,4 @@
 import {
-  KeyRound,
   ArrowLeft,
   ArrowRight,
   Bookmark,
@@ -28,6 +27,7 @@ import {
   Wifi,
   X
 } from 'lucide-react'
+import { rankAddressMatches } from '../../lib/address-suggestions'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import {
   INTERNAL_AUTOMATION_URL,
@@ -45,7 +45,7 @@ import { findOwnTabBookmark } from '../../../shared/bookmark-identity'
 import type { BrowserSettings, SiteInformation } from '../../../shared/types'
 import { useBrowserRuntime } from '../../app/browser-runtime'
 import { displayUrl, getEffectiveTabUrl, hostnameFor, isInternalUrl, isLikelySearch, resolveAddressInput, searchShortcutHint, tabSecurityLevel } from '../../lib/url'
-import { useBrowserStore, selectActiveTab, selectActiveWorkspace } from '../../store/browser-store'
+import { useBrowserStore, selectActiveTab, selectActiveWorkspace, selectVisibleRecordedHistory } from '../../store/browser-store'
 import { useExtensionContributions } from '../../extensions/extension-runtime'
 import { parseChromeWebStoreListingUrl } from '../../../shared/chrome-web-store'
 import { installDetail } from '../extensions/install-review'
@@ -53,8 +53,6 @@ import { useVastConfirm } from '../ui/useVastConfirm'
 import { VideoAudioMark } from '../avidae/VideoAudioBrand'
 import { Favicon } from '../ui/Favicon'
 import { IconButton } from '../ui/IconButton'
-import { openPasswordOffer, usePasswordUi } from '../../lib/password-ui'
-import { INTERNAL_PASSWORDS_URL } from '../../../shared/constants'
 import { VastButton } from '../ui/VastButton'
 import { VastMenuItem } from '../ui/VastMenuItem'
 import { ExtensionsToolbarMenu } from './ExtensionsToolbarMenu'
@@ -95,7 +93,7 @@ export function AddressBar({
   const activeWorkspace = useBrowserStore(selectActiveWorkspace)
   const extensionContributions = useExtensionContributions()
   const extensionToolbar = activeWorkspace?.isPrivate || activeWorkspace?.identity?.sessionMode === 'ephemeral' ? [] : extensionContributions.toolbar
-  const history = useBrowserStore((state) => state.history)
+  const history = useBrowserStore(selectVisibleRecordedHistory)
   const bookmarks = useBrowserStore((state) => state.bookmarks)
   const defaultSearchEngine = useBrowserStore((state) => state.settings.defaultSearchEngine)
   const labs = useBrowserStore((state) => state.settings.labs)
@@ -201,26 +199,12 @@ export function AddressBar({
       .map((tab): AddressSuggestion => ({ type: 'Tab', title: tab.title || displayUrl(tab.url), url: getEffectiveTabUrl(tab.url), favicon: tab.favicon, tabId: tab.id }))
       .filter((item) => `${item.title} ${item.url}`.toLowerCase().includes(query))
       .slice(0, MAX_TAB_SUGGESTIONS)
-    const seen = new Set(openTabs.map((item) => item.url))
+    // One row per address: an open tab, then a bookmark, wins over history.
+    // Visit counts and recency (also those imported from another browser)
+    // order comparable matches.
     const matchedItems: AddressSuggestion[] = [
       ...openTabs,
-      ...[
-        ...bookmarks.map((item): AddressSuggestion => ({ type: 'Bookmark', title: item.title, url: item.url, favicon: item.favicon })),
-        ...history.map((item): AddressSuggestion => ({ type: 'History', title: item.title, url: item.url, favicon: item.favicon }))
-      ]
-        .filter((item) => `${item.title} ${item.url}`.toLowerCase().includes(query))
-        .sort((a, b) => {
-          const aExact = a.title.toLowerCase().startsWith(query) || a.url.toLowerCase().includes(query)
-          const bExact = b.title.toLowerCase().startsWith(query) || b.url.toLowerCase().includes(query)
-          return Number(bExact) - Number(aExact)
-        })
-        // One row per address: a bookmark wins over the same history entry.
-        .filter((item) => {
-          if (seen.has(item.url)) return false
-          seen.add(item.url)
-          return true
-        })
-        .slice(0, 6)
+      ...rankAddressMatches(query, bookmarks, history, Date.now(), new Set(openTabs.map((item) => item.url)), 6)
     ]
 
     if (isLikelySearch(value)) {
@@ -306,14 +290,7 @@ export function AddressBar({
   const loadingProgress = activeTab
     ? Math.min(1, Math.max(activeTab.status === 'loading' ? 0.08 : 0, activeTab.progress))
     : 0
-  // Chrome's key icon: an offer to save waiting for an answer, or saved logins for the page.
-  const passwordUi = usePasswordUi()
   const activeWebContentsId = runtime.getActiveWebContentsId()
-  const passwordOffer = activeWebContentsId ? passwordUi.offers.get(activeWebContentsId) : undefined
-  const passwordSaved = activeWebContentsId ? passwordUi.savedCounts.get(activeWebContentsId) : undefined
-  const passwordKey = passwordOffer
-    ? { offer: passwordOffer, host: passwordOffer.host }
-    : passwordSaved && passwordSaved.count > 0 && activeTab && !isInternalUrl(activeTab.url) ? { offer: undefined, host: passwordSaved.host } : undefined
   const isBookmarked = Boolean(
     activeTab &&
       effectiveActiveUrl &&
@@ -704,16 +681,6 @@ export function AddressBar({
 
       <div className={`address-bar-controls no-drag flex items-center gap-1 ${compact ? 'is-compact' : ''}`}>
         <CaptureChip capture={activeTab?.capture} />
-        {passwordKey && (
-          <IconButton
-            tooltip={passwordKey.offer ? (passwordKey.offer.mode === 'update' ? 'Update password' : 'Save password') : `Passwords for ${passwordKey.host}`}
-            active={Boolean(passwordKey.offer)}
-            onClick={() => passwordKey.offer ? openPasswordOffer(passwordKey.offer.offerId) : runtime.openUrlInNewTab(`${INTERNAL_PASSWORDS_URL}?site=${encodeURIComponent(passwordKey.host)}`)}
-            data-testid="password-key-icon"
-          >
-            <KeyRound className="h-4 w-4" />
-          </IconButton>
-        )}
         <IconButton tooltip={isBookmarked ? 'Remove bookmark' : 'Bookmark page'} active={isBookmarked} onClick={runtime.addCurrentBookmark}>
           <Star className="h-4 w-4" fill={isBookmarked ? 'currentColor' : 'none'} />
         </IconButton>

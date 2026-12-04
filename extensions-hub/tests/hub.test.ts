@@ -86,6 +86,59 @@ beforeEach(async () => {
 })
 
 describe('public catalog and security envelope', () => {
+  it('uses the upstream iCloud version across the public listing and client API', async () => {
+    const id = 'pejdijmoenmkgeppbflobdenhhabjlaj'
+    const cache = await caches.open('upstream-versions')
+    const key = `${origin}/internal-cache/icloud-passwords-version`
+    await cache.delete(key)
+    const versionFetch = vi.fn(async () => new Response(`<gupdate><app appid="${id}" status="ok"><updatecheck status="ok" version="9.8.7"/></app></gupdate>`))
+    vi.stubGlobal('fetch', versionFetch)
+    try {
+      const request = { headers: { 'x-vast-version': '1.1.0' } }
+      const detail = await call(`/v1/extensions/${id}`, request)
+      expect(await detail.json()).toMatchObject({ version: '9.8.7', distribution: 'upstream' })
+      const catalog = await call('/v1/catalog?query=iCloud', request)
+      expect(await catalog.json()).toMatchObject({ items: [expect.objectContaining({ id, version: '9.8.7' })] })
+      expect(await (await call(`/extension/${id}`)).text()).toContain('Version 9.8.7')
+      expect(await (await call('/explore?query=iCloud')).text()).toContain('v9.8.7')
+      expect(versionFetch).toHaveBeenCalledTimes(1)
+      await cache.put(key, new Response(null, { headers: {
+        'cache-control': 'public, max-age=60',
+        'x-vast-upstream-version': '9.8.7',
+        'x-vast-refresh-after': '0'
+      } }))
+      versionFetch.mockResolvedValueOnce(new Response('Unavailable', { status: 503 }))
+      expect(await (await call(`/v1/extensions/${id}`, request)).json()).toMatchObject({ version: '9.8.7' })
+      expect(versionFetch).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.unstubAllGlobals()
+      await cache.delete(key)
+    }
+  })
+
+  it('shows workspace links in the top bar according to the signed-in role', async () => {
+    const topbar = (markup: string) => markup.match(/<header class="topbar">[\s\S]*?<\/header>/)?.[0]
+    const visitor = topbar(await (await call('/explore')).text())
+    expect(visitor).toContain('href="/explore" aria-current="page">Catalog</a>')
+    expect(visitor).not.toContain('href="/dashboard"')
+    expect(visitor).not.toContain('href="/review"')
+
+    await seedPublisher(publisherId, 'publisher', sessionToken, csrfToken)
+    const publisher = topbar(await (await call('/dashboard', { headers: authHeaders() })).text())
+    expect(publisher).toContain('href="/dashboard" aria-current="page">Dashboard</a>')
+    expect(publisher).not.toContain('href="/review"')
+    expect((await call('/review', { headers: authHeaders() })).status).toBe(403)
+
+    await seedPublisher(reviewerId, 'reviewer', reviewerSessionToken, reviewerCsrfToken)
+    const headers = authHeaders(reviewerSessionToken, reviewerCsrfToken)
+    const review = topbar(await (await call('/review', { headers })).text())
+    expect(review).toContain('href="/review" aria-current="page">Review</a>')
+    const reports = topbar(await (await call('/review/reports', { headers })).text())
+    expect(reports).toContain('href="/review/reports" aria-current="page">Reports</a>')
+    expect(reports).not.toContain('href="/review" aria-current="page"')
+    expect(reports).not.toContain('/__demo/')
+  })
+
   it('attributes Vast-owned Hub source without claiming publisher extensions share its license', async () => {
     const response = await call('/')
     expect(response.status).toBe(200)
@@ -401,11 +454,19 @@ describe('public catalog and security envelope', () => {
     const updated = await call(`/v1/publisher/extensions/${id}/data-practices`, { method: 'POST', headers: { ...authHeaders(), 'content-type': 'application/json' }, body: JSON.stringify({ dataPractice: 'external-processing', privacyPolicyUrl: 'https://publisher.example.test/privacy', remoteServices: 'Example API' }) })
     expect(updated.status).toBe(200)
     expect(await env.DB.prepare('SELECT data_practice,privacy_policy_url,remote_services FROM extensions WHERE id=?1').bind(id).first()).toEqual({ data_practice: 'external-processing', privacy_policy_url: 'https://publisher.example.test/privacy', remote_services: 'Example API' })
-    const dashboard = await call('/dashboard', { headers: { cookie: `__Host-vast_hub_session=${sessionToken}` } })
-    const dashboardHtml = await dashboard.text()
-    expect(dashboardHtml).toContain('listing-data-form')
-    expect(dashboardHtml).toContain('file-picker__surface')
-    expect(dashboardHtml).toContain('Example API')
+    const headers = { cookie: `__Host-vast_hub_session=${sessionToken}` }
+    const workspace = `/dashboard?extension=${id}`
+    const dashboard = await (await call('/dashboard', { headers })).text()
+    expect(dashboard).toContain(workspace)
+    expect(dashboard).not.toContain('listing-data-form')
+    expect(await (await call('/dashboard?new=1', { headers })).text()).toContain('create-extension-form')
+    const privacy = await (await call(`${workspace}&section=privacy`, { headers })).text()
+    expect(privacy).toContain('listing-data-form')
+    expect(privacy).toContain('Example API')
+    expect(await (await call(workspace, { headers })).text()).toContain('Validate package')
+    expect(await (await call(`${workspace}&section=media`, { headers })).text()).toContain('Add screenshot')
+    await seedPublisher(reviewerId, 'reviewer', reviewerSessionToken, reviewerCsrfToken)
+    expect((await call(workspace, { headers: authHeaders(reviewerSessionToken, reviewerCsrfToken) })).status).toBe(404)
   })
 })
 

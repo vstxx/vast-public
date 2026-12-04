@@ -254,15 +254,6 @@ export class ExtensionManager {
     })
   }
 
-  /** An installed, enabled extension that turned off the browser's password manager for a session. */
-  async passwordManagerController(targetSession: import('electron/main').Session): Promise<{ id: string; name: string } | undefined> {
-    const controller = await this.compatibilityRuntime?.passwordSavingController(targetSession)
-    if (!controller || controller.value !== false) return undefined
-    const record = this.registry.get(controller.extensionId)
-    if (!record || record.enabled === false) return undefined
-    return { id: controller.extensionId, name: record.name }
-  }
-
   async list(): Promise<VastExtensionInfo[]> {
     return this.enqueue(async () => {
       await this.ensureInitialized()
@@ -531,7 +522,12 @@ export class ExtensionManager {
     return { ...details, installed: Boolean(this.registry.get(extensionId)) }
   }
 
-  async checkForUpdates(extensionId?: string): Promise<VastExtensionInfo[]> {
+  /**
+   * Checks managed extensions for updates. A release that was downloaded and
+   * then rejected (identity, manifest, or activation failure) is remembered
+   * and skipped by background checks; a check the user asks for retries it.
+   */
+  async checkForUpdates(extensionId?: string, { retryFailed = false }: { retryFailed?: boolean } = {}): Promise<VastExtensionInfo[]> {
     return this.enqueue(async () => {
       await this.ensureInitialized()
       const records = this.registry.list().filter((record) => (record.source === 'hub' || record.source === 'upstream' || record.source === 'cws') && (!extensionId || record.id === extensionId))
@@ -539,6 +535,12 @@ export class ExtensionManager {
       const results: VastExtensionInfo[] = []
       for (let record of records) {
         let candidate: StagedManagedPackage | undefined
+        // The release being installed, and whether its package arrived intact.
+        // Failures before that point (offline, server errors) are retried at
+        // the next check; failures after it are a property of the release.
+        let attemptedVersion: string | undefined
+        let packageReceived = false
+        const stateBeforeCheck = record.updateState
         try {
           record = (await this.registry.patch(record.id, { updateState: 'checking', updateError: undefined, lastUpdateCheckAt: Date.now() })) ?? record
           this.onChanged?.()
@@ -546,10 +548,12 @@ export class ExtensionManager {
             const upstream = await this.upstreamClient.latest(record.version)
             if (!upstream) {
               record = (await this.registry.patch(record.id, { updateState: 'up-to-date', availableVersion: undefined, updateError: undefined, lastUpdateCheckAt: Date.now() })) ?? record
-            } else if (record.failedUpdateVersion === upstream.version) {
+            } else if (!retryFailed && record.failedUpdateVersion === upstream.version) {
               record = (await this.registry.patch(record.id, { updateState: 'failed', availableVersion: upstream.version, updateError: 'This release previously failed to activate.' })) ?? record
             } else {
+              attemptedVersion = upstream.version
               candidate = await this.managedStore.stageUpstreamPackage(upstream)
+              packageReceived = true
               const validated = await validateExtensionManifest(candidate.contentRoot)
               const permissions = this.permissionSnapshot(validated)
               const escalation = permissionEscalation(await this.permissionSnapshotForRecord(record), permissions)
@@ -570,11 +574,13 @@ export class ExtensionManager {
             const release = await this.cwsClient.latest(record.id, record.version)
             if (!release) {
               record = (await this.registry.patch(record.id, { updateState: 'up-to-date', availableVersion: undefined, updateError: undefined, lastUpdateCheckAt: Date.now() })) ?? record
-            } else if (record.failedUpdateVersion === release.version) {
+            } else if (!retryFailed && record.failedUpdateVersion === release.version) {
               record = (await this.registry.patch(record.id, { updateState: 'failed', availableVersion: release.version, updateError: 'This release previously failed to activate.' })) ?? record
             } else {
+              attemptedVersion = release.version
               candidate = await this.managedStore.stageUpstreamPackage(release, 'cws')
               await this.managedStore.verifyCwsStage(candidate)
+              packageReceived = true
               const validated = await validateExtensionManifest(candidate.contentRoot, { allowOrdinaryMv2: true })
               if (validated.vast || chromeExtensionId(validated.rootPath, validated.manifest.key) !== record.id) throw new Error('Chrome Web Store update changed its verified identity or requested Vast privileges.')
               const escalation = permissionEscalation(await this.permissionSnapshotForRecord(record), this.permissionSnapshot(validated))
@@ -594,7 +600,7 @@ export class ExtensionManager {
           const descriptor = await this.hubClient.descriptor(record.id)
           if (!semver.gt(descriptor.descriptor.version, record.version)) {
             record = (await this.registry.patch(record.id, { updateState: 'up-to-date', availableVersion: undefined, updateError: undefined, lastUpdateCheckAt: Date.now() })) ?? record
-          } else if (record.failedUpdateVersion === descriptor.descriptor.version) {
+          } else if (!retryFailed && record.failedUpdateVersion === descriptor.descriptor.version) {
             record = (await this.registry.patch(record.id, { updateState: 'failed', availableVersion: descriptor.descriptor.version, updateError: 'This release previously failed to activate.' })) ?? record
           } else {
             const escalation = permissionEscalation(await this.requiredPermissionSnapshotForRecord(record), descriptor.descriptor.permissions)
@@ -602,8 +608,10 @@ export class ExtensionManager {
               record = (await this.registry.patch(record.id, { updateState: 'pending-approval', availableVersion: descriptor.descriptor.version, updateError: undefined })) ?? record
             } else {
               record = (await this.registry.patch(record.id, { updateState: 'updating', availableVersion: descriptor.descriptor.version, updateError: undefined })) ?? record
+              attemptedVersion = descriptor.descriptor.version
               const bytes = await this.hubClient.download(descriptor)
               candidate = await this.managedStore.stagePackage(bytes, 'hub', TRUSTED_VAST_HUB_KEYS)
+              packageReceived = true
               const validated = await validateExtensionManifest(candidate.contentRoot)
               this.assertDescriptorPackage(descriptor, candidate, validated)
               record = this.registry.get((await this.activateManagedPackage(candidate, validated, record.publisherName ?? record.publisherId ?? 'Verified publisher', false)).id) ?? record
@@ -612,7 +620,16 @@ export class ExtensionManager {
           }
         } catch (error) {
           if (candidate) await this.managedStore.discard(candidate).catch(() => undefined)
-          record = (await this.registry.patch(record.id, { updateState: 'failed', updateError: errorMessage(error), lastUpdateCheckAt: Date.now() })) ?? record
+          const rejectedVersion = packageReceived ? attemptedVersion : undefined
+          if (rejectedVersion) await this.managedStore.markFailed(record.id, rejectedVersion).catch(() => undefined)
+          record = (await this.registry.patch(record.id, {
+            // A check that could not reach the server keeps an update that is
+            // waiting for the user's approval.
+            updateState: !attemptedVersion && stateBeforeCheck === 'pending-approval' ? 'pending-approval' : 'failed',
+            ...(rejectedVersion ? { failedUpdateVersion: rejectedVersion, availableVersion: rejectedVersion } : {}),
+            updateError: errorMessage(error),
+            lastUpdateCheckAt: Date.now()
+          })) ?? record
         }
         results.push(await this.infoFor(record))
       }
@@ -730,6 +747,11 @@ export class ExtensionManager {
       if (removed) this.onChanged?.()
       return removed
     })
+  }
+
+  /** Chrome runtime IDs of every installed extension, enabled or not (their storage is not website data). */
+  chromeExtensionIds(): string[] {
+    return this.registry.list().filter((record) => record.runtime !== 'vast').map((record) => record.runtimeExtensionId ?? record.id)
   }
 
   async flush(): Promise<void> {
@@ -1294,27 +1316,48 @@ export class ExtensionManager {
         await this.stopNative(record.id, 'stopped')
         await this.unloadRecordEverywhere(record.id)
       }
-      if (!stateActivated) await this.managedStore.rollbackRuntime(transaction).catch(() => undefined)
+      let runtimeRestored = true
+      if (!stateActivated) {
+        runtimeRestored = await this.managedStore.rollbackRuntime(transaction).then(() => true, async (rollbackError) => {
+          console.warn(`[extensions:lifecycle] Runtime rollback for ${metadata.extension_id} failed: ${errorMessage(rollbackError)}`)
+          if (!previous) return false
+          // Rebuild the stable runtime path from the previous version's
+          // verified archive; the same repair runs at every start.
+          return this.managedStore.ensureCurrent(previous.id, previous.version).then(() => true, () => false)
+        })
+      }
       if (previous) {
         await this.registry.upsert(previous)
-        const previousManifest = await this.validateInstalledRecord(previous)
-        this.manifests.set(previous.id, previousManifest)
-        if (previous.enabled) {
-          await this.loadRecordEverywhere(previous, previousManifest)
-          await this.startNativeIfAllowed(previous, previousManifest)
+        let previousReloaded = runtimeRestored
+        if (runtimeRestored) {
+          try {
+            const previousManifest = await this.validateInstalledRecord(previous)
+            this.manifests.set(previous.id, previousManifest)
+            if (previous.enabled) {
+              await this.loadRecordEverywhere(previous, previousManifest)
+              await this.startNativeIfAllowed(previous, previousManifest)
+            }
+          } catch (reloadError) {
+            previousReloaded = false
+            console.warn(`[extensions:lifecycle] Could not reload ${previous.name} after a failed update: ${errorMessage(reloadError)}`)
+          }
         }
-        await this.managedStore.markFailed(previous.id, metadata.version)
+        // Recorded even when the reload failed, so background checks do not
+        // download the same release again.
+        await this.managedStore.markFailed(previous.id, metadata.version).catch(() => undefined)
         await this.registry.patch(previous.id, {
           failedUpdateVersion: metadata.version,
           updateState: previous.source === 'hub' || previous.source === 'upstream' || previous.source === 'cws' ? 'failed' : previous.updateState,
           updateError: errorMessage(error)
         })
         if (metadata.version !== previous.version) await this.managedStore.removeVersion(metadata.extension_id, metadata.version).catch(() => undefined)
+        this.onChanged?.()
+        if (!previousReloaded) throw new Error(`Extension activation failed and the previous version could not be reloaded yet; restart Vast to restore it. ${errorMessage(error)}`)
       } else {
         await this.registry.remove(metadata.extension_id)
         await this.managedStore.remove(metadata.extension_id).catch(() => undefined)
+        this.onChanged?.()
       }
-      this.onChanged?.()
       throw new Error(`Extension activation failed; the previous version was restored. ${errorMessage(error)}`)
     }
   }

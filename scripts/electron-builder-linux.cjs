@@ -8,7 +8,7 @@ if (pkg.devDependencies.electron !== require(join(__dirname, '..', 'patches', 'e
   throw new Error('The npm Electron version must match the approved runtime version.')
 }
 
-const windowsOnlyResources = new Set(['resources/apply-update.ps1', 'assets/logos/vasticon-windows.png'])
+const windowsOnlyResources = new Set(['assets/logos/vasticon-windows.png'])
 
 module.exports = {
   ...pkg.build,

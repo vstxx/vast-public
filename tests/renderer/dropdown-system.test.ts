@@ -55,19 +55,19 @@ test('Vast dropdown keeps menus above clipped surfaces and supports keyboard int
   assert.match(stylesSource, /\.vast-select-button:focus-visible/)
 })
 
-test('Vast dropdown uses concentric radii and aligned trigger and option content', () => {
-  assert.match(stylesSource, /--vast-select-menu-padding:\s*0\.35rem/)
-  assert.match(stylesSource, /--vast-select-outer-radius:\s*calc\(var\(--vast-select-inner-radius\) \+ var\(--vast-select-menu-padding\) \+ 1px\)/)
-  assert.match(stylesSource, /\.vast-select-menu\s*\{[\s\S]*?border-radius:\s*var\(--vast-select-outer-radius\)/)
-  assert.match(stylesSource, /\.vast-select-option\s*\{[\s\S]*?padding:\s*0\.55rem calc\(0\.8rem - var\(--vast-select-menu-padding\)\)/)
+test('Vast dropdown joins the trigger on either side with matching option dimensions', () => {
+  assert.match(selectSource, /edge: placement === 'bottom' \? rect\.bottom - 1 : viewportHeight - rect\.top - 1/)
+  assert.match(selectSource, /width: rect\.width,\s*rowHeight: rect\.height/)
+  assert.match(selectSource, /presence\.ref\('select'\)/)
+  assert.match(stylesSource, /\.vast-select-button\[data-select-placement='bottom'\],\s*\.vast-select-menu\[data-placement='top'\]/)
+  assert.match(stylesSource, /\.vast-select-button\[data-select-placement='top'\],\s*\.vast-select-menu\[data-placement='bottom'\]/)
+  assert.match(stylesSource, /\.vast-select-option\s*\{[^}]*height:\s*var\(--vast-select-row-height\);\s*width:\s*100%/)
   assert.match(selectSource, /className="vast-select-trailing-icon"/)
 })
 
-test('Vast dropdown expands for readable options without reserving an empty scrollbar gutter', () => {
-  assert.match(selectSource, /width: 'max-content'/)
-  assert.match(selectSource, /maxWidth = Math\.max\(176, Math\.min\(448,/)
-  assert.match(selectSource, /menuRef\.current\?\.getBoundingClientRect\(\)/)
-  assert.match(selectSource, /observer\.observe\(menu\)/)
+test('long dropdowns remain scrollable without narrowing individual options', () => {
+  assert.match(stylesSource, /\.vast-select-menu\s*\{[^}]*overflow-y:\s*auto;[^}]*scrollbar-width:\s*none/)
+  assert.match(selectSource, /title=\{option\.label\}/)
   assert.match(stylesSource, /\.settings-select-control\s*\{[\s\S]*?max-width:\s*100%/)
   assert.doesNotMatch(stylesSource, /\.vast-select-menu\s*\{[^}]*scrollbar-gutter:\s*stable/)
 })

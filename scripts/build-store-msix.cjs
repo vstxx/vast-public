@@ -89,10 +89,11 @@ pruneGeneratedPythonCaches(stagingRoot)
 for (const relativePath of [
   join('resources', 'app-update.yml'),
   join('resources', 'apply-update.ps1'),
+  join('resources', 'vast-updater'),
   'latest.yml',
   'latest-beta.yml'
 ]) {
-  rmSync(join(stagingRoot, relativePath), { force: true })
+  rmSync(join(stagingRoot, relativePath), { recursive: true, force: true })
 }
 
 writeFileSync(join(stagingRoot, 'AppxManifest.xml'), manifestXml(identity), 'utf8')

@@ -1,8 +1,39 @@
 # Electron 45 compatibility patch queue
 
-Base: Electron `v45.3.4` (`f3d1a2f654d6e7ccdbc5ccdd022b147fa05f064e`), Chromium `156.0.8078.100`. The pinned patchset in `patches/extension-compatibility-runtime.json` is `electron-45.3.4-vast-r2` (r1 plus `0011` and `0012`).
+Base: Electron `v45.5.0` (`432a0b266147fa71bca3bbc1300746c9ace2340b`), Chromium `156.0.8078.109`. The pinned patchset in `patches/extension-compatibility-runtime.json` is `electron-45.5.0-vast-r1`. It holds the same eight patches as `electron-45.3.4-vast-r2`, with `0004` rebased.
 
-Apply in order: `0004`, `0006`, `0007`, `0008` to `src/electron`; `0005`, `0010` to `src` (after Electron's own patches, i.e. after `gclient runhooks`). The r2 candidate adds `0011` to `src/electron` and `0012` to `src`. Build with `../electron-44-patches/vast-release-profile-args.gn`.
+Apply in order: `0004`, `0006`, `0007`, `0008`, `0011` to `src/electron`; `0005`, `0010`, `0012` to `src` (after Electron's own patches, i.e. after `gclient runhooks`). Build with `../electron-44-patches/vast-release-profile-args.gn`.
+
+## Rebase from 45.3.4 to 45.5.0 (2026-11-30)
+
+Security update for Vast 1.2.0. Electron `v45.5.0` (`432a0b266147fa71bca3bbc1300746c9ace2340b`, tagged 2026-11-24) is the newest 45 stable. It moves Chromium from 156.0.8078.100 to 156.0.8078.109 (`f8ec2e9b4054b80e455132faba2ce1a3548be61b`) and adds 77 upstream security cherry-picks (Chromium, V8, ANGLE, Dawn, Skia and others). Node.js stays 24.22.3. V8 goes from 15.6.75.57 to 15.6.75.63.
+
+CVE-2026-134401 (Chromium b:554051967: the Variations seed fetch could fall back to HTTP) does not affect Vast. Electron's `variations_service()` returns null, so no `VariationsService` is created and no seed is ever fetched. The seed URL is not even linked into `electron.exe`. Electron 45.5.0 does not carry that backport, and it would change nothing here.
+
+`0005`, `0006`, `0007`, `0008`, `0010`, `0011` and `0012` apply unchanged. The Chromium files that `0005`, `0010` and `0012` touch are byte-identical between .100 and .109, and no Electron patch touches them.
+
+`0004` was re-applied with a three-way merge. The one conflict is in `electron_browser_client.cc`, `WillCreateURLLoaderFactory`. Upstream #55826 now runs non-network worker main-script factories (`file:`, `chrome-extension:` and so on) through this function. Those factories have neither a frame nor a renderer process. `0004` composes Electron's and the extensions' `webRequest` inside `ProxyingURLLoaderFactory`, and the extension router needs a renderer process for anything that is not a navigation. The rebased `ShouldDispatchToExtensions` therefore leaves out frameless navigations, as before, and also worker main-resource loads with an invalid renderer process ID. That mirrors upstream's own `is_browser_process_request` check. Upstream #55922 (webRequest header removals applied on redirects) applies cleanly next to `0004`: it changes only the app-side header path.
+
+Every patch is still needed on 45.5.0:
+
+- `0004`: Electron still runs app and extension `webRequest` as exclusive routes.
+- `0005`: the alarm, lifecycle and auth hooks are unchanged upstream.
+- `0006`: the messaging delegate still lacks `split_view_id`.
+- `0007`: `action.openPopup` is still unsupported.
+- `0008`: Electron has no `reloadExtension`.
+- `0010`: `AppendFallback` still keeps the leading space.
+- `0011`: `<webview>` still rejects Keyboard Lock and ignores the fullscreen display.
+- `0012`: `RenderWidgetHostViewChildFrame` still has `NOTIMPLEMENTED` keyboard lock.
+
+On the app side, the `findNext` adapter in `src/shared/find-in-page.ts` stays: `electron_api_web_contents.cc` still reads `findNext` into `new_session`.
+
+Release-profile build (official, PGO, ThinLTO; about 6.5 h at `-j16`, `C:\VastElectron45\pipeline-45.5.0.ps1`). `verify-electron-release-profile.cjs --require-binary` passes:
+
+- `electron.exe` is 250,585,600 bytes, SHA-256 `617fe0db718cdd3313a5e2c752958010814502d1f3611ffa5794d1438f6858dd`.
+- Patchset SHA-256 `2de7602f…`.
+- The binary reports V8 `15.6.75.63-electron.46fec525e2404bf6`. Since 45.5.0, Electron sets the V8 embedder string to a fingerprint of its own V8 patches; the npm Electron 45.5.0 reports the same string.
+
+The CI cache is `ci-cache-electron-617fe0db718cdd33`, archive `electron-45.5.0-vast-r1-win32-x64.zip`, SHA-256 `5f4462e7…`. A local restore reproduced the distribution file for file. Evidence: `audit/evidence/vast-electron-45.5.0-vast-r1-runtime-manifest.json`.
 
 ## vast-r2: Keyboard Lock in tabs (2026-11-19)
 

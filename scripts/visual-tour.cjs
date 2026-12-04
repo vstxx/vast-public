@@ -201,7 +201,7 @@ async function main() {
       guest.close()
     })
 
-    const pages = ['newtab', 'passwords', 'extensions', 'notes', 'site-data', 'diagnostics', 'network', 'session-timeline', 'automation', 'avidae', 'onboarding']
+    const pages = ['newtab', 'extensions', 'notes', 'site-data', 'diagnostics', 'network', 'session-timeline', 'automation', 'avidae', 'onboarding']
     for (const name of pages) {
       await step(`page-${name}`, async () => {
         await openAddress(`vast://${name}`)

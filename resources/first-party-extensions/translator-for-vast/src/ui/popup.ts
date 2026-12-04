@@ -23,6 +23,8 @@ const view = {
   source: $<HTMLSelectElement>('source'),
   target: $<HTMLSelectElement>('target'),
   action: $<HTMLButtonElement>('action'),
+  restore: $<HTMLButtonElement>('restore'),
+  retryRoute: $<HTMLButtonElement>('retry-route'),
   status: $<HTMLParagraphElement>('status'),
   download: $<HTMLDivElement>('download'),
   downloadText: $<HTMLParagraphElement>('download-text'),
@@ -41,7 +43,14 @@ const view = {
 let info: TabInfo | null = null
 let route: RouteStatus | null = null
 let page: PageState | null = null
-let downloading = false
+let pageRevision = 0
+let routeRevision = 0
+let routeError = ''
+let notice: { text: string; error: boolean } | null = null
+let acting = false
+let cancelling = false
+let pendingDownload: RouteStatus | null = null
+let settingsWrite = Promise.resolve()
 const loadedByPair = new Map<string, number>()
 
 const name = (code: string) => languageName(code, language)
@@ -61,65 +70,79 @@ function setStatus(text: string, error = false): void {
   view.status.classList.toggle('error', error)
 }
 
+function showingOriginalAction(): boolean {
+  return page?.status === 'translated' && !page.error && page.source === source() &&
+    page.target === view.target.value && (page.displayMode ?? info?.settings.displayMode) === info?.settings.displayMode
+}
+
 function render(): void {
   if (!info) return
   const src = source()
   const target = view.target.value
-  view.download.hidden = true
+  const restoring = showingOriginalAction()
+  const translating = page?.status === 'translating' || page?.status === 'restoring'
+  view.source.disabled = view.target.disabled = Boolean(pendingDownload)
   view.action.disabled = true
-  if (!info.supported) {
-    view.action.textContent = t('translatePage')
-    setStatus(t('pageUnsupported'))
-    return
+  view.action.classList.toggle('primary', !restoring && !translating)
+  view.action.textContent = translating ? t('cancel') : restoring ? t('showOriginal') : t('translatePage')
+  view.restore.hidden = page?.status !== 'translated' || restoring
+  view.restore.disabled = acting || Boolean(pendingDownload)
+  view.retryRoute.hidden = !routeError
+  view.download.hidden = true
+
+  if (!info.supported) return setStatus(t('pageUnsupported'))
+  if (translating && !pendingDownload) {
+    view.action.disabled = acting || page?.status === 'restoring'
+    return setStatus(notice?.text ?? t('translating', { done: page!.done, total: Math.max(page!.total, page!.done) }), notice?.error)
   }
-  if (page && (page.status === 'translating' || page.status === 'translated' || page.status === 'restoring')) {
-    view.action.disabled = false
-    view.action.textContent = page.status === 'translating' ? t('cancel') : t('showOriginal')
-    view.action.classList.remove('primary')
-    setStatus(page.status === 'translating' ? t('translating', { done: page.done, total: Math.max(page.total, page.done) }) : `${t('translated', { done: page.done })}${page.error ? ` ${page.error}` : ''}`, Boolean(page.error && page.status !== 'translating'))
-    return
-  }
-  view.action.classList.add('primary')
-  view.action.textContent = t('translatePage')
-  if (page?.status === 'error' && page.error) setStatus(t('errorGeneric', { error: page.error }), true)
+
+  if (routeError) setStatus(routeError, true)
+  else if (notice) setStatus(notice.text, notice.error)
+  else if (page?.error) setStatus(t('errorGeneric', { error: page.error }), true)
+  else if (!src) setStatus(t('unknownLanguage'))
+  else if (src === target) setStatus(t('pageAlreadyTarget', { language: name(target) }))
+  else if (page?.status === 'translated') setStatus(t('translated', { done: page.done }))
   else if (page?.kept) setStatus(t('translatedKept', { kept: page.kept }))
   else setStatus('')
-  if (!src) {
-    setStatus(t('unknownLanguage'))
+
+  if (restoring && !pendingDownload) {
+    view.action.disabled = acting
     return
   }
-  if (src === target) {
-    setStatus(t('pageAlreadyTarget', { language: name(target) }))
+  const current = pendingDownload ?? route
+  if (!current || current.source !== src || current.target !== target) return
+  if (!current.available) {
+    if (!notice) setStatus(t('noRoute', { source: name(src), target: name(target) }))
     return
   }
-  if (!route || route.source !== src || route.target !== target) return
-  if (!route.available) {
-    setStatus(t('noRoute', { source: name(src), target: name(target) }))
-    return
-  }
-  if (!route.installed) {
+  if (!current.installed) {
     view.download.hidden = false
-    view.downloadText.textContent = `${t('downloadNeeded', { source: name(src), target: name(target) })}${route.pivot ? ` ${t('downloadPivot')}` : ''}`
-    view.downloadButton.hidden = downloading
-    view.downloadCancel.hidden = !downloading
-    view.downloadBar.hidden = !downloading
-    view.downloadButton.textContent = t('downloadAction', { size: formatBytes(route.downloadBytes) })
+    view.downloadText.textContent = `${t('downloadNeeded', { source: name(current.source), target: name(current.target) })}${current.pivot ? ` ${t('downloadPivot')}` : ''}`
+    view.downloadButton.hidden = Boolean(pendingDownload)
+    view.downloadCancel.hidden = view.downloadBar.hidden = !pendingDownload
+    view.downloadCancel.disabled = cancelling
+    view.downloadButton.textContent = t('downloadAction', { size: formatBytes(current.downloadBytes) })
     return
   }
-  view.action.disabled = false
+  view.action.disabled = acting
   if (!view.status.textContent) setStatus(t('offlineReady'))
 }
 
 async function refreshRoute(): Promise<void> {
+  const revision = ++routeRevision
   const src = source()
   const target = view.target.value
   route = null
+  routeError = ''
   render()
-  if (!src || src === target) return
+  if (!info?.supported || !src || src === target) return
   try {
-    route = await request<RouteStatus>('ui:route', { source: src, target })
+    const result = await request<RouteStatus>('ui:route', { source: src, target })
+    if (revision !== routeRevision) return
+    route = result
   } catch (error) {
-    setStatus(errorMessage(error), true)
+    if (revision !== routeRevision) return
+    routeError = errorMessage(error)
   }
   render()
 }
@@ -139,11 +162,18 @@ function renderToggles(): void {
   view.never.checked = Boolean(info.blocked)
 }
 
-async function updateSettings(patch: Partial<Settings>): Promise<void> {
+function updateSettings(patch: Partial<Settings>): void {
   if (!info) return
-  info.settings = await saveSettings(patch)
-  await request('ui:settings-changed').catch(() => undefined)
+  info.settings = { ...info.settings, ...patch }
   renderToggles()
+  render()
+  settingsWrite = settingsWrite.then(async () => {
+    await saveSettings(patch)
+    await request('ui:settings-changed')
+  }).catch((error: unknown) => {
+    notice = { text: errorMessage(error), error: true }
+    render()
+  })
 }
 
 async function start(): Promise<void> {
@@ -164,56 +194,86 @@ async function start(): Promise<void> {
   await refreshRoute()
 }
 
-view.source.addEventListener('change', () => { renderToggles(); void refreshRoute() })
-view.target.addEventListener('change', () => {
-  void updateSettings({ targetLanguage: view.target.value })
+function languageChanged(): void {
+  notice = null
   renderToggles()
   void refreshRoute()
+}
+
+view.retryRoute.addEventListener('click', () => void refreshRoute())
+view.source.addEventListener('change', languageChanged)
+view.target.addEventListener('change', () => {
+  updateSettings({ targetLanguage: view.target.value })
+  languageChanged()
 })
 
-view.action.addEventListener('click', async () => {
-  if (!info?.tabId) return
-  view.action.disabled = true
-  try {
-    if (page && (page.status === 'translating' || page.status === 'translated')) {
-      page = await request<PageState>('ui:restore', { tabId: info.tabId })
-    } else {
-      const src = source()
-      if (!src) return
-      await request('ui:translate', { tabId: info.tabId, source: src, target: view.target.value })
-      page = { status: 'translating', source: src, target: view.target.value, done: 0, total: 0, error: null, kept: 0 }
-    }
-  } catch (error) {
-    setStatus(errorMessage(error), true)
-  }
+async function changePage(restore: boolean): Promise<void> {
+  if (info?.tabId === undefined || acting) return
+  const src = source()
+  if (!restore && !src) return
+  const revision = pageRevision
+  notice = null
+  acting = true
   render()
-})
+  try {
+    const result = restore
+      ? await request<PageState>('ui:restore', { tabId: info.tabId })
+      : await request<PageState>('ui:translate', { tabId: info.tabId, source: src, target: view.target.value, displayMode: info.settings.displayMode })
+    if (revision === pageRevision) page = result
+  } catch (error) {
+    notice = { text: errorMessage(error), error: true }
+  } finally {
+    acting = false
+    render()
+  }
+}
+
+view.action.addEventListener('click', () => void changePage(page?.status === 'translating' || showingOriginalAction()))
+view.restore.addEventListener('click', () => void changePage(true))
 
 view.downloadButton.addEventListener('click', async () => {
-  const src = source()
-  if (!src) return
-  downloading = true
+  if (!route || pendingDownload) return
+  const { source: src, target } = route
+  pendingDownload = route
+  loadedByPair.clear()
+  ;(view.downloadBar.firstElementChild as HTMLElement).style.width = '0%'
+  notice = null
   render()
   try {
-    route = await request<RouteStatus>('ui:download', { source: src, target: view.target.value })
-    setStatus(t('offlineReady'))
+    route = await request<RouteStatus>('ui:download', { source: src, target })
+    notice = null
   } catch (error) {
-    const code = (error as { code?: string }).code
-    setStatus(code === 'cancelled' || /cancel/i.test(errorMessage(error)) ? t('downloadCancelled') : t('downloadFailed', { error: errorMessage(error) }), code !== 'cancelled')
+    const cancelled = (error as { code?: string }).code === 'cancelled'
+    notice = { text: cancelled ? t('downloadCancelled') : t('downloadFailed', { error: errorMessage(error) }), error: !cancelled }
     await refreshRoute()
   } finally {
-    downloading = false
+    pendingDownload = null
+    cancelling = false
     render()
   }
 })
 
-view.downloadCancel.addEventListener('click', () => {
-  for (const hop of route?.hops ?? []) if (!hop.installed) void request('ui:cancel-download', { pairKey: hop.pairKey }).catch(() => undefined)
+view.downloadCancel.addEventListener('click', async () => {
+  if (!pendingDownload || cancelling) return
+  cancelling = true
+  render()
+  try {
+    const { source, target } = pendingDownload
+    const result = await request<{ cancelled: boolean }>('ui:cancel-route-download', { source, target })
+    if (!result.cancelled) cancelling = false
+  } catch (error) {
+    cancelling = false
+    notice = { text: errorMessage(error), error: true }
+  }
+  render()
 })
 
 view.display.addEventListener('click', (event) => {
   const mode = (event.target as HTMLElement).closest('button')?.dataset.mode as DisplayMode | undefined
-  if (mode) void updateSettings({ displayMode: mode })
+  if (mode) {
+    notice = null
+    updateSettings({ displayMode: mode })
+  }
 })
 
 view.always.addEventListener('change', () => {
@@ -222,7 +282,7 @@ view.always.addEventListener('change', () => {
   const list = new Set(info.settings.alwaysTranslate)
   if (view.always.checked) list.add(src)
   else list.delete(src)
-  void updateSettings({ alwaysTranslate: [...list] })
+  updateSettings({ alwaysTranslate: [...list] })
 })
 
 view.never.addEventListener('change', () => {
@@ -232,7 +292,7 @@ view.never.addEventListener('change', () => {
   if (view.never.checked) list.add(host)
   else list.delete(host)
   info.blocked = view.never.checked
-  void updateSettings({ neverTranslateSites: [...list] })
+  updateSettings({ neverTranslateSites: [...list] })
 })
 
 // Vast shows extension pages inside its own surface. Navigate within that surface so settings
@@ -241,13 +301,15 @@ view.settings.addEventListener('click', () => { location.href = chrome.runtime.g
 
 onEngineEvents({
   progress(progress: DownloadProgress) {
-    if (!route?.hops.some((hop) => hop.pairKey === progress.pairKey)) return
-    // A route through English downloads two pairs; progress is the sum over both.
+    if (!pendingDownload?.hops.some((hop) => !hop.installed && hop.pairKey === progress.pairKey)) return
     loadedByPair.set(progress.pairKey, progress.loadedBytes)
-    const total = route.downloadBytes || progress.totalBytes
+    const total = pendingDownload.downloadBytes
     const done = [...loadedByPair.values()].reduce((sum, value) => sum + value, 0)
     ;(view.downloadBar.firstElementChild as HTMLElement).style.width = `${Math.min(100, Math.round(done / Math.max(1, total) * 100))}%`
-    if (progress.phase === 'download') setStatus(t('downloading', { loaded: formatBytes(done), total: formatBytes(total) }))
+    if (progress.phase === 'download' && !cancelling) {
+      notice = { text: t('downloading', { loaded: formatBytes(done), total: formatBytes(total) }), error: false }
+      render()
+    }
   }
 })
 
@@ -258,6 +320,7 @@ chrome.runtime.onMessage.addListener((message: unknown, sender) => {
   if (value?.scope !== SCOPE || value.type !== 'content:state') return false
   const state = parsePageState(value.state)
   if (state) {
+    pageRevision += 1
     page = state
     render()
   }

@@ -63,6 +63,12 @@ npm run observability:production --prefix extensions-hub
 
 The repository's automated command is deliberately a dry-run build; it does not deploy production.
 
+## Interactive demo
+
+Run `npm run demo --prefix extensions-hub` and open `http://127.0.0.1:8793/explore`. The demo starts with sample catalog listings, submissions, and reports. Use the Visitor, Publisher, and Reviewer links in the top bar. Open a listing’s Releases section as Publisher to download an unsigned sample `.vext` for that listing.
+
+The demo runs the Hub Worker with local D1 and R2, local test accounts, and a test signing key. Data resets when the process stops. The demo entry point is separate from the deployed Worker.
+
 ## Operational safety
 
 Suspend a compromised listing through the reviewer API; suspended listings, descriptors, packages, and media stop being publicly served. A publisher may yank only a non-current release. Audit entries contain actor/action/target/note but no tokens, package bodies, IP addresses, or signing material. The scheduled handler removes expired OAuth/session/review-claim state and abandoned staging objects.

@@ -26,6 +26,14 @@ const protectedCaptureContents = new Set<number>()
 const fullscreenByWindow = new Map<number, FullscreenSession>()
 const installedContents = new Set<number>()
 const committedEntries = new Map<number, CommittedEntry>()
+const availabilityObservers = new WeakMap<WebContents, () => void>()
+
+export function watchGuestAvailability(contents: WebContents, unavailable: () => void): () => void {
+  availabilityObservers.set(contents, unavailable)
+  return () => {
+    if (availabilityObservers.get(contents) === unavailable) availabilityObservers.delete(contents)
+  }
+}
 
 function isGuestContents(contents: WebContents): boolean {
   return Boolean((contents as WebContents & { hostWebContents?: WebContents }).hostWebContents)
@@ -351,6 +359,7 @@ export function installGuestRuntimeEventHandling(contents: WebContents): void {
   contents.on('did-stop-loading', () => sendNavigationState(contents, 'stop'))
   contents.on('dom-ready', () => sendNavigationState(contents, 'ready'))
   const cleanup = (): void => {
+    availabilityObservers.get(contents)?.()
     leaveHtmlFullscreen(contents)
     clearGuestMediaCapture(contents)
     stopTrackingCapturedGuest(contents)

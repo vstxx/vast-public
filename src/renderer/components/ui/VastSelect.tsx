@@ -34,22 +34,23 @@ interface VastSelectProps<T extends string | number> {
   className?: string
   buttonClassName?: string
   menuClassName?: string
-  align?: 'start' | 'end'
   size?: VastSelectSize
   dataSettingsSelect?: string
 }
 
 interface MenuPosition {
   left: number
-  top: number
-  minWidth: number
-  maxWidth: number
+  edge: number
+  width: number
+  rowHeight: number
   maxHeight: number
   placement: 'top' | 'bottom'
+  font: string
+  paddingInline: string
+  columnGap: string
 }
 
 const viewportPadding = 10
-const menuGap = 7
 
 function enabledOptionIndexes<T extends string | number>(options: readonly VastSelectOption<T>[]): number[] {
   return options.flatMap((option, index) => option.disabled ? [] : [index])
@@ -65,7 +66,6 @@ export function VastSelect<T extends string | number>({
   className = '',
   buttonClassName = '',
   menuClassName = '',
-  align = 'end',
   size,
   dataSettingsSelect
 }: VastSelectProps<T>): JSX.Element {
@@ -91,28 +91,26 @@ export function VastSelect<T extends string | number>({
     const button = buttonRef.current
     if (!button) return
     const rect = button.getBoundingClientRect()
-    const viewportWidth = window.innerWidth
     const viewportHeight = window.innerHeight
-    const estimatedHeight = Math.min(304, Math.max(52, options.length * 44 + 12))
-    const availableBelow = viewportHeight - rect.bottom - menuGap - viewportPadding
-    const availableAbove = rect.top - menuGap - viewportPadding
+    // Overlap the trigger border by one pixel so both surfaces share a seam.
+    const availableBelow = viewportHeight - rect.bottom + 1 - viewportPadding
+    const availableAbove = rect.top + 1 - viewportPadding
+    const estimatedHeight = options.length * rect.height
     const placement: MenuPosition['placement'] = availableBelow < Math.min(180, estimatedHeight) && availableAbove > availableBelow ? 'top' : 'bottom'
     const availableHeight = placement === 'bottom' ? availableBelow : availableAbove
-    const maxHeight = Math.max(92, Math.min(304, availableHeight))
-    const maxWidth = Math.max(176, Math.min(448, viewportWidth - viewportPadding * 2))
-    const minWidth = Math.min(Math.max(rect.width, 176), maxWidth)
-    const renderedMenu = menuRef.current?.getBoundingClientRect()
-    const renderedWidth = Math.min(Math.max(renderedMenu?.width ?? minWidth, minWidth), maxWidth)
-    const preferredLeft = align === 'end' ? rect.right - renderedWidth : rect.left
-    const left = Math.min(Math.max(viewportPadding, preferredLeft), viewportWidth - renderedWidth - viewportPadding)
-    const renderedHeight = Math.min(renderedMenu?.height ?? estimatedHeight, maxHeight)
-    const preferredTop = placement === 'bottom'
-      ? rect.bottom + menuGap
-      : rect.top - menuGap - renderedHeight
-    const maximumTop = Math.max(viewportPadding, viewportHeight - renderedHeight - viewportPadding)
-    const top = Math.min(Math.max(viewportPadding, preferredTop), maximumTop)
-    setPosition({ left, top, minWidth, maxWidth, maxHeight, placement })
-  }, [align, options.length])
+    const { font, paddingInline, columnGap } = getComputedStyle(button)
+    setPosition({
+      left: rect.left,
+      edge: placement === 'bottom' ? rect.bottom - 1 : viewportHeight - rect.top - 1,
+      width: rect.width,
+      rowHeight: rect.height,
+      maxHeight: Math.max(0, Math.min(304, availableHeight)),
+      placement,
+      font,
+      paddingInline,
+      columnGap
+    })
+  }, [options.length])
 
   const openMenu = useCallback((preferredIndex = selectedIndex) => {
     if (disabled || enabledIndexes.length === 0) return
@@ -140,34 +138,30 @@ export function VastSelect<T extends string | number>({
     if (!open) return
     calculatePosition()
     const update = (): void => calculatePosition()
+    const onScroll = (event: Event): void => {
+      if (event.target instanceof Node && menuRef.current?.contains(event.target)) return
+      update()
+    }
     window.addEventListener('resize', update)
-    window.addEventListener('scroll', update, true)
+    window.addEventListener('scroll', onScroll, true)
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(update)
     if (buttonRef.current) observer?.observe(buttonRef.current)
     return () => {
       window.removeEventListener('resize', update)
-      window.removeEventListener('scroll', update, true)
+      window.removeEventListener('scroll', onScroll, true)
       observer?.disconnect()
     }
   }, [calculatePosition, open])
 
-  useLayoutEffect(() => {
-    const menu = menuRef.current
-    if (!open || !position || !menu) return
-    calculatePosition()
-    if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(() => calculatePosition())
-    observer.observe(menu)
-    return () => observer.disconnect()
-  }, [calculatePosition, open, position?.maxHeight, position?.maxWidth, position?.minWidth])
-
+  const menuOpen = open && position !== null
   useEffect(() => {
-    if (!open || !position) return
-    window.requestAnimationFrame(() => {
-      menuRef.current?.focus()
+    if (!menuOpen) return
+    const frame = window.requestAnimationFrame(() => {
+      menuRef.current?.focus({ preventScroll: true })
       menuRef.current?.querySelector<HTMLElement>(`[data-option-index="${highlightedIndex}"]`)?.scrollIntoView({ block: 'nearest' })
     })
-  }, [open, position, highlightedIndex])
+    return () => window.cancelAnimationFrame(frame)
+  }, [menuOpen, highlightedIndex])
 
   useEffect(() => {
     if (!open) return
@@ -237,25 +231,24 @@ export function VastSelect<T extends string | number>({
     if (match >= 0) setHighlightedIndex(match)
   }
 
-  // The list reveals once it is placed; later placement updates (its real
-  // size, scrolling, resizing) move it without restarting the motion. While
-  // it exits it keeps its last place.
-  const presence = usePresence(open && position !== null)
+  // Keep the last edge attached during exit and update placement without replaying the entrance.
+  const presence = usePresence(menuOpen)
   const shownPosition = useRetained(position, presence.mounted)
-  const menuMotionRef = presence.ref('menu')
+  const menuMotionRef = presence.ref('select')
   const setMenuElement = useCallback((element: HTMLDivElement | null) => {
     menuRef.current = element
     menuMotionRef(element)
   }, [menuMotionRef])
   const menuStyle: CSSProperties | undefined = shownPosition ? {
     left: shownPosition.left,
-    top: shownPosition.top,
-    width: 'max-content',
-    minWidth: shownPosition.minWidth,
-    maxWidth: shownPosition.maxWidth,
+    [shownPosition.placement === 'bottom' ? 'top' : 'bottom']: shownPosition.edge,
+    width: shownPosition.width,
     maxHeight: shownPosition.maxHeight,
-    transformOrigin: shownPosition.placement === 'bottom' ? 'top' : 'bottom'
-  } : undefined
+    font: shownPosition.font,
+    '--vast-select-row-height': `${shownPosition.rowHeight}px`,
+    '--vast-select-row-padding': shownPosition.paddingInline,
+    '--vast-select-row-gap': shownPosition.columnGap
+  } as CSSProperties : undefined
   const shell = buttonRef.current?.closest('.app-shell')
   // The menu portals to document.body, outside the app shell that carries the
   // user accent variables; re-declare them here so accent styling follows.
@@ -289,6 +282,7 @@ export function VastSelect<T extends string | number>({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? `${controlId}-listbox` : undefined}
+        data-select-placement={shownPosition?.placement}
         className={`vast-select-button ${buttonClassName}`.trim()}
         onClick={() => open ? close() : openMenu()}
         onKeyDown={onButtonKeyDown}
@@ -330,7 +324,7 @@ export function VastSelect<T extends string | number>({
                   disabled={option.disabled}
                   data-value={option.value}
                   data-option-index={index}
-                  className={`vast-select-option ${selected ? 'is-active' : ''} ${highlighted ? 'is-highlighted' : ''}`.trim()}
+                  className={`vast-select-option${highlighted ? ' is-highlighted' : ''}`}
                   onMouseEnter={() => !option.disabled && setHighlightedIndex(index)}
                   onClick={() => choose(index)}
                 >
@@ -338,7 +332,7 @@ export function VastSelect<T extends string | number>({
                     {option.icon && <span className="vast-select-leading-icon">{option.icon}</span>}
                     <span className="vast-select-option-copy">
                       <span className="vast-select-option-label" title={option.label}>{option.label}</span>
-                      {option.description && <span className="vast-select-description">{option.description}</span>}
+                      {option.description && <span className="vast-select-description" title={option.description}>{option.description}</span>}
                     </span>
                   </span>
                   <span className="vast-select-check" aria-hidden="true">{selected && <Check className="h-4 w-4" />}</span>

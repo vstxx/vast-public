@@ -7,7 +7,7 @@ const { tmpdir } = require('node:os')
 const { basename, join, resolve, sep } = require('node:path')
 const { inspectTrustedAuthenticode, inspectUnsignedPe } = require('./windows-authenticode.cjs')
 const { verifiedCandidateAssets } = require('./local-public-release.cjs')
-const { usesSplitStableFeed } = require('./release-files.cjs')
+const { usesSplitStableFeed, linuxReleaseFiles } = require('./release-files.cjs')
 
 const root = join(__dirname, '..')
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
@@ -41,6 +41,10 @@ const candidateAssets = process.env.VAST_CANDIDATE_ROOT
     unsigned: publicUnsignedRelease
   }).map(file => [basename(file), file]))
   : null
+
+if (process.env.VAST_VERIFY_LINUX_ASSETS === '1') {
+  assets.push(...linuxReleaseFiles(version).map(name => ({ name, local: `Linux/${name}` })))
+}
 
 if (legacyPublicUnsignedBeta) assets.push({ name: 'PUBLIC-UNSIGNED-BETA.md', local: 'PUBLIC-UNSIGNED-BETA.md' })
 

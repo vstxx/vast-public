@@ -29,17 +29,17 @@ const passwordManagers = [
     id: 'nngceckbapebfimnlniiiahkandclblb',
     name: 'Bitwarden Password Manager',
     publisher: 'Bitwarden Inc.',
-    version: '2026.8.0',
-    sourceRef: 'browser-v2026.8.0 (f60a4606b7581c338d18091a98640ee71392f015)',
-    sourceUrl: 'https://github.com/bitwarden/clients/tree/f60a4606b7581c338d18091a98640ee71392f015'
+    version: '2026.10.2',
+    sourceRef: 'browser-v2026.10.2 (a540dcdb74db44fd90d20d721ef91a7225d5a34f)',
+    sourceUrl: 'https://github.com/bitwarden/clients/tree/a540dcdb74db44fd90d20d721ef91a7225d5a34f'
   },
   {
     id: 'ghmbeldphafepmbegfdlkpapadhbakde',
     name: 'Proton Pass',
     publisher: 'Proton AG',
-    version: '1.40.2',
-    sourceRef: 'applications/pass-extension 1.40.2 (3dd430f4de8ad38e23a70dd39e9861973f9abfd7)',
-    sourceUrl: 'https://github.com/ProtonMail/WebClients/tree/3dd430f4de8ad38e23a70dd39e9861973f9abfd7'
+    version: '1.45.0',
+    sourceRef: 'proton-pass@1.45.0 (dff435a6bfd387b7b70b5303427751a4dc291b74)',
+    sourceUrl: 'https://github.com/ProtonMail/WebClients/tree/dff435a6bfd387b7b70b5303427751a4dc291b74'
   }
 ]
 

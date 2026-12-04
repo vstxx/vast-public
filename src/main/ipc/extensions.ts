@@ -163,7 +163,7 @@ export function registerExtensionsIpc(
   handle('vast:extensions:check-updates', async (_event, id: unknown) => {
     try {
       if (id !== undefined && (typeof id !== 'string' || !EXTENSION_ID.test(id))) throw new Error('Invalid extension ID.')
-      return { ok: true, extensions: await extensionManager.checkForUpdates(id as string | undefined) }
+      return { ok: true, extensions: await extensionManager.checkForUpdates(id as string | undefined, { retryFailed: true }) }
     } catch (error) { return fail(error) }
   })
 

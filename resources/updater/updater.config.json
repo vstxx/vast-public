@@ -1,7 +1,7 @@
 ﻿{
     "productName":  "Vast",
-    "targetVersion":  "1.1.0",
-    "payloadPath":  "..\\Vast-1.1.0\\win-unpacked",
+    "targetVersion":  "1.2.4",
+    "payloadPath":  "..\\Vast-1.2.4\\win-unpacked",
     "processNames":  [
                          "Vast"
                      ],
@@ -62,11 +62,7 @@
                                   "avidae"
                               ],
     "optionalUserDataItems":  [
-                                  "Cache",
-                                  "cache",
-                                  "Code Cache",
-                                  "GPUCache",
-                                  "Service Worker"
+
                               ],
     "removeRuntimePaths":  [
 

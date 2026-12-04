@@ -8,7 +8,13 @@ function assertPassiveGuestWheelListeners(source) {
   }
   runInNewContext(source, {
     require: (name) => {
-      if (name === 'electron/renderer') return { ipcRenderer: { sendSync: () => null, sendToHost: () => undefined } }
+      // A stand-in for every ipcRenderer method the guest preload may call
+      // while it starts (since 1.1.0 it listens for permission and capture state).
+      if (name === 'electron/renderer') {
+        const ipcRenderer = { sendSync: () => null, sendToHost: () => undefined, send: () => undefined, invoke: async () => undefined }
+        for (const method of ['on', 'once', 'off', 'removeListener', 'removeAllListeners']) ipcRenderer[method] = () => ipcRenderer
+        return { ipcRenderer }
+      }
       throw new Error(`Unexpected packaged preload import: ${name}`)
     },
     document: { readyState: 'loading', addEventListener },

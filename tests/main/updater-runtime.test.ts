@@ -9,7 +9,7 @@ import test from 'node:test'
 import ts from 'typescript'
 import { createUpdaterStateMachine, redactUpdaterError } from '../../src/main/updater-state.ts'
 import { updaterDisabledReason } from '../../src/shared/updater-policy.ts'
-import { stagePendingUpdate, updateCacheKey, pendingUpdatePath, readPendingUpdate } from '../../src/main/updater-pending.ts'
+import { assertUpdateProfileOutsideInstall, stagePendingUpdate, updateCacheKey, pendingUpdatePath, readPendingUpdate } from '../../src/main/updater-pending.ts'
 import { appImageUpdateBlocker, replaceAppImageInPlace } from '../../src/main/appimage-update.ts'
 
 const require = createRequire(import.meta.url)
@@ -25,7 +25,6 @@ async function fixture(t: { after: (fn: () => unknown) => void }, options: { env
   await mkdir(install)
   await mkdir(resources)
   await mkdir(profile)
-  await writeFile(join(resources, 'apply-update.ps1'), '# isolated fixture')
   await writeFile(join(resources, 'app-update.yml'), `provider: github
 owner: vstxx
 repo: vast-public
@@ -42,6 +41,8 @@ publisherName: VastProductions
   const events: any[] = []
   const timers: { callback: () => void; delay: number; cleared?: boolean; unref: () => void }[] = []
   const drivers: any[] = []
+  let restarts = 0
+  let prepares = 0
   class Driver extends EventEmitter {
     autoDownload = false
     autoInstallOnAppQuit = false
@@ -52,7 +53,7 @@ publisherName: VastProductions
     async checkForUpdates() { this.checks++; this.emit('checking-for-update'); return this.check() }
     quitAndInstall() { this.installs++ }
     ready() {
-      this.emit('update-downloaded', {version:'0.2.8', downloadedFile:join(root,'setup.exe'), files:[{url:'setup.exe',sha512:Buffer.alloc(64).toString('base64')}]})
+      this.emit('update-downloaded', {version:'0.2.8', downloadedFile:join(root,'vast-update-'+updateCacheKey(join(install,'Vast.exe'),profile),'pending','setup.exe'), files:[{url:'setup.exe',sha512:Buffer.alloc(64).toString('base64')}]})
       // Mirrors the native BaseUpdater hook: actual quit, not before-quit.
       if (this.autoInstallOnAppQuit) app.once('quit', () => { this.installs++ })
     }
@@ -61,7 +62,7 @@ publisherName: VastProductions
   const exports: any = {}
   runInNewContext(compiled, {
     exports, URL, console: { warn() {} },
-    process: { platform:options.platform ?? 'win32',resourcesPath:resources,env:options.env ?? {} },
+    process: { platform:options.platform ?? 'win32',resourcesPath:resources,env:{LOCALAPPDATA:root,...options.env} },
     setTimeout: (callback: () => void,delay: number) => { const timer = {callback,delay,unref() {}}; timers.push(timer); return timer },
     clearTimeout: (timer: any) => { timer.cleared = true },
     require: (name: string) => {
@@ -71,24 +72,25 @@ publisherName: VastProductions
       if (name === '../shared/build-metadata') return {envFlag:(env: any,key: string,fallback: boolean)=>env[key]===undefined?fallback:env[key]==='1'}
       if (name === '../shared/updater-policy') return {updaterDisabledReason}
       if (name === './updater-state') return {createUpdaterStateMachine,redactUpdaterError}
-      if (name === './updater-pending') return {stagePendingUpdate,updateCacheKey,pendingUpdatePath}
+      if (name === './updater-pending') return {assertUpdateProfileOutsideInstall,stagePendingUpdate,updateCacheKey,pendingUpdatePath}
+      if (name === './updater-startup') return { requestWindowsUpdateRestart: () => { restarts++ }, readPreparedWindowsUpdate: async () => undefined, prepareWindowsUpdateInBackground: () => { prepares++ } }
       if (name === './appimage-update') return {appImageUpdateBlocker,replaceAppImageInPlace}
       if (name === './windows/WindowRegistry') return {windowRegistry:{broadcast:(_channel: string,event: any)=>events.push(event)}}
       return require(name)
     }
   })
   await exports.setupAutoUpdater()
-  return {root,install,profile,app,events,timers,driver:drivers[0],drivers,service:exports}
+  return {root,install,profile,app,events,timers,driver:drivers[0],drivers,service:exports,restarts: () => restarts,prepares: () => prepares}
 }
 
-test('startup initializes once, downloads and stages for next start, and preserves trusted config', async t => {
+test('Windows uses the Vast shutdown handoff and preserves its trusted download config', async t => {
   const f = await fixture(t)
   await f.service.setupAutoUpdater()
   assert.equal(f.drivers.length,1)
   assert.equal(f.timers[0].delay,8000)
   assert.equal(f.driver.autoDownload,true)
   assert.equal(f.driver.autoInstallOnAppQuit,false)
-  assert.equal(f.service.getUpdaterDiagnostics().autoInstallOnNextStart,true)
+  assert.equal(f.service.getUpdaterDiagnostics().autoInstallOnQuit,true)
   assert.equal(f.driver.autoRunAppAfterInstall,false)
   assert.equal(f.driver.disableWebInstaller,true)
   assert.equal(f.driver.allowDowngrade,false)
@@ -128,13 +130,18 @@ test('download completion is awaited; repeated checks coalesce and a prepared up
   finish()
   await check
   assert.equal(f.service.getUpdaterDiagnostics().state,'ready')
+  assert.equal(f.events.at(-1).restartOnInstall,true)
+  assert.equal(f.events.at(-1).autoInstallOnQuit,true)
+  assert.equal(f.prepares(),1,'A downloaded Windows update is prepared in the background')
   await f.service.checkForUpdates()
   assert.equal(f.driver.checks,1)
   await f.service.applyUpdateNow()
   assert.equal(f.app.quits,1)
   assert.equal(f.driver.installs,0,'before-quit/save/cancel barriers must run first')
+  f.app.emit('will-quit',{})
   f.app.emit('quit',{},0)
-  assert.equal(f.driver.installs,0,'Windows installation is owned by the next-start handoff')
+  assert.equal(f.driver.installs,0,'Windows installation is owned by the shutdown handoff')
+  assert.equal(f.restarts(),1)
   const pending = await readPendingUpdate(pendingUpdatePath(join(f.install,'Vast.exe'),f.profile)) as any
   assert.equal(pending.version,'0.2.8')
   assert.equal(pending.automatic,true)
@@ -157,13 +164,13 @@ test('up-to-date is not stuck checking; shutdown cancels future checks', async t
   await f.service.checkForUpdates()
   assert.equal(f.service.getUpdaterDiagnostics().state,'up-to-date')
   assert.equal(f.timers.at(-1)?.delay,4*60*60*1000)
-  f.app.emit('quit',{},0)
+  f.app.emit('will-quit',{})
   assert.equal(f.timers.at(-1)?.cleared,true)
   await f.service.checkForUpdates()
   assert.equal(f.driver.checks,1)
 })
 
-test('opt-out is reported honestly and explicit close arms the next start', async t => {
+test('explicit restart does not turn automatic installation back on', async t => {
   const f = await fixture(t,{env:{VAST_UPDATE_AUTO_DOWNLOAD:'0',VAST_UPDATE_AUTO_INSTALL:'0'}})
   f.driver.emit('update-available',{version:'0.2.8'})
   assert.equal(f.events.at(-1).autoDownload,false)
@@ -174,7 +181,8 @@ test('opt-out is reported honestly and explicit close arms the next start', asyn
   f.app.emit('quit',{},0)
   assert.equal(f.driver.installs,0)
   const pending = await readPendingUpdate(pendingUpdatePath(join(f.install,'Vast.exe'),f.profile)) as any
-  assert.equal(pending.automatic,true)
+  assert.equal(pending.automatic,false)
+  assert.equal(f.restarts(),2)
 })
 
 for (const [name,options] of Object.entries({

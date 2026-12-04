@@ -32,8 +32,8 @@ test('both public release workflows launch the packaged app hidden and require a
 })
 
 test('the update helper relaunches the browser with a normal window', () => {
-  const helper = read('resources/apply-update.ps1')
-  const relaunch = helper.split('\n').filter((line) => line.startsWith('Start-Process -FilePath $LaunchPath'))
-  assert.equal(relaunch.length, 1)
-  assert.match(relaunch[0], /-WindowStyle Normal$/)
+  const handoff = read('tools/vast-updater/src/handoff.rs')
+  assert.equal(handoff.match(/win::launch_normal\(/g)?.length, 1)
+  const launcher = read('tools/vast-updater/src/win.rs')
+  assert.match(launcher, /startup\.dwFlags = STARTF_USESHOWWINDOW;\s+startup\.wShowWindow = SW_SHOWNORMAL as u16;/)
 })

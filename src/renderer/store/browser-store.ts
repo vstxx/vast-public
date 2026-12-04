@@ -1,5 +1,6 @@
 import { create } from 'zustand'
-import { DEFAULT_DATA, FAKE_HISTORY_SEEDS, INTERNAL_NEW_TAB_URL, INTERNAL_ONBOARDING_URL } from '../../shared/constants'
+import { DEFAULT_DATA, INTERNAL_NEW_TAB_URL, INTERNAL_ONBOARDING_URL } from '../../shared/constants'
+import { historyEntryIsPaused, isTemporaryWorkspace, limitRecordedHistory, pausedHistoryWorkspaceIds, workspaceHistoryMode, type CoverHistorySettings, type WorkspaceHistoryPolicy } from '../../shared/history-policy'
 import { resolveLayoutMode } from '../../shared/layout-mode'
 import type {
   Bookmark,
@@ -29,7 +30,7 @@ import { createId } from '../lib/id'
 import { displayUrl, getSearchEngine, isInternalUrl, matchesInternalUrl, titleFromUrl, webOriginFor } from '../lib/url'
 import { isInactiveTabUnloadCandidate, restoredTabLifecycle } from './tab-lifecycle'
 import { cleanTrackingUrl } from '../../shared/url-cleaning'
-import { DEFAULT_WORKSPACE_IDENTITY, resolveWorkspaceIdentity } from '../../shared/workspace-identity'
+import { DEFAULT_WORKSPACE_IDENTITY } from '../../shared/workspace-identity'
 import { routeTopLevelNavigationUrl, sanitizeRestoredTopLevelUrl } from '../../shared/top-level-navigation-policy'
 import { shouldRestoreTabsOnStartup } from '../../shared/startup-recovery'
 import { findOwnTabBookmark } from '../../shared/bookmark-identity'
@@ -39,7 +40,8 @@ import { mergeRestoredHistory } from '../lib/history-deletion'
 import { isPrivateTab, privateWorkspaceIds } from './persisted-change'
 import { appendSessionSnapshot } from '../../shared/session-snapshot-list'
 
-type SettingsPatch = Omit<Partial<BrowserSettings>, 'appearance' | 'advanced' | 'privacy' | 'spoofing' | 'security' | 'network' | 'labs' | 'newTab' | 'sidePanel' | 'extensionMenu' | 'commandPalette' | 'keyboardShortcuts'> & {
+type SettingsPatch = Omit<Partial<BrowserSettings>, 'downloads' | 'appearance' | 'advanced' | 'privacy' | 'spoofing' | 'security' | 'network' | 'labs' | 'newTab' | 'sidePanel' | 'extensionMenu' | 'commandPalette' | 'keyboardShortcuts'> & {
+  downloads?: Partial<BrowserSettings['downloads']>
   appearance?: Partial<BrowserSettings['appearance']>
   advanced?: Partial<BrowserSettings['advanced']>
   privacy?: Partial<BrowserSettings['privacy']>
@@ -67,6 +69,8 @@ interface BrowserState extends PersistedData {
   promptDialog: PromptDialogState | null
   contextMenu: ContextMenuState | null
   keepAwakeTabIds: ID[]
+  agentAwakeTabIds: ID[]
+  agentRuntimeEnabled?: boolean
   hydrate: (data: PersistedData) => void
   toPersistedData: () => PersistedData
   setCommandPaletteOpen: (open: boolean) => void
@@ -88,7 +92,7 @@ interface BrowserState extends PersistedData {
   setSplitRatio: (ratio: number) => void
   swapSplitPanes: () => void
   setActiveWorkspace: (workspaceId: ID) => void
-  createWorkspace: (name: string, color?: string, isPrivate?: boolean) => Workspace
+  createWorkspace: (name: string, color?: string, isPrivate?: boolean, id?: ID) => Workspace
   renameWorkspace: (workspaceId: ID, name: string) => void
   updateWorkspaceAppearance: (workspaceId: ID, patch: Partial<Pick<Workspace, 'icon' | 'color'>>) => void
   updateWorkspaceIdentity: (workspaceId: ID, patch: Partial<NonNullable<Workspace['identity']>>) => void
@@ -120,7 +124,9 @@ interface BrowserState extends PersistedData {
   moveTabToGroup: (tabId: ID, groupId?: ID) => void
   togglePinnedTab: (tabId: ID) => void
   /** With replacesUrl, rewrites that entry in place (a replaced session-history entry) instead of adding a visit. */
-  addHistoryEntry: (entry: Pick<HistoryEntry, 'title' | 'url' | 'favicon' | 'workspaceId'> & { replacesUrl?: string }) => void
+  addHistoryEntry: (entry: Pick<HistoryEntry, 'title' | 'url' | 'favicon'> & { tabId: ID; replacesUrl?: string }) => void
+  syncWorkspaceHistoryPolicy: (workspaceId: ID, policy: WorkspaceHistoryPolicy) => void
+  coverHistoryPreview?: { workspaceId: ID; settings: CoverHistorySettings }
   clearHistory: () => void
   /** Removes the given entries and returns them so the caller can offer Undo. */
   removeHistoryEntries: (ids: readonly ID[]) => HistoryEntry[]
@@ -294,15 +300,16 @@ function buildSessionSnapshot(
   trigger: SessionSnapshotTrigger = 'manual'
 ): SessionSnapshot | null {
   const workspace = state.workspaces.find((item) => item.id === workspaceId)
-  if (workspace?.isPrivate) return null
-  const workspaceTabs = state.tabs.filter((tab) => tab.workspaceId === workspaceId)
+  if (isTemporaryWorkspace(workspace)) return null
+  const privateIds = privateWorkspaceIds(state.workspaces)
+  const workspaceTabs = state.tabs.filter((tab) => tab.workspaceId === workspaceId && !isPrivateTab(tab, privateIds))
   if (workspaceTabs.length === 0) return null
   const groupNames = new Map(
     state.tabGroups
       .filter((group) => group.workspaceId === workspaceId)
       .map((group) => [group.id, group.name] as const)
   )
-  const activeTab = activeTabInWorkspace(state, workspaceId)
+  const activeTab = workspaceTabs.find((tab) => tab.id === workspace?.activeTabId) ?? workspaceTabs[0]
   const snapshotTabs = workspaceTabs.map((tab) => ({
     title: tab.title,
     url: tab.url,
@@ -331,40 +338,6 @@ function buildSessionSnapshot(
     },
     createdAt: Date.now()
   }
-}
-
-function fakeHistoryEntry(seedIndex: number, workspaceId: ID | undefined, now: number, offset = 0): HistoryEntry {
-  const seed = FAKE_HISTORY_SEEDS[seedIndex % FAKE_HISTORY_SEEDS.length]
-  return {
-    id: createId('history'),
-    title: seed.title,
-    url: seed.url,
-    favicon: `https://www.google.com/s2/favicons?domain_url=${encodeURIComponent(seed.url)}&sz=32`,
-    visitCount: 1 + ((seedIndex + offset) % 4),
-    lastVisitedAt: now - offset * 1000 * 60 * (9 + (offset % 7)),
-    workspaceId
-  }
-}
-
-function fakeHistoryBatch(workspaceId: ID | undefined, count = 18): HistoryEntry[] {
-  const now = Date.now()
-  return Array.from({ length: count }, (_item, index) => fakeHistoryEntry(index, workspaceId, now, index))
-}
-
-function upsertFakeHistory(history: HistoryEntry[], workspaceId: ID | undefined): HistoryEntry[] {
-  const now = Date.now()
-  const seedIndex = Math.abs(Math.floor(now / 997) + history.length) % FAKE_HISTORY_SEEDS.length
-  const next = fakeHistoryEntry(seedIndex, workspaceId, now)
-  const existing = history.find((item) => item.url === next.url)
-  const nextEntry = existing
-    ? {
-        ...existing,
-        visitCount: existing.visitCount + 1,
-        lastVisitedAt: now,
-        workspaceId: workspaceId ?? existing.workspaceId
-      }
-    : next
-  return [nextEntry, ...history.filter((item) => item.url !== next.url)].slice(0, 1000)
 }
 
 const persistedTabCache = new WeakMap<Tab, Tab>()
@@ -396,7 +369,7 @@ const persistedTabs = memoizeProjection((tabs: Tab[], privateIds: ReadonlySet<ID
 const persistedRecentlyClosed = memoizeProjection((tabs: RecentlyClosedTab[], privateIds: ReadonlySet<ID>) =>
   privateIds.size ? tabs.filter((tab) => !privateIds.has(tab.workspaceId)) : tabs)
 const persistedHistory = memoizeProjection((history: HistoryEntry[], privateIds: ReadonlySet<ID>) =>
-  (privateIds.size ? history.filter((entry) => !entry.workspaceId || !privateIds.has(entry.workspaceId)) : history).slice(0, 1000))
+  privateIds.size ? history.filter((entry) => !entry.workspaceId || !privateIds.has(entry.workspaceId)) : history)
 const persistedSessions = memoizeProjection((snapshots: SessionSnapshot[], privateIds: ReadonlySet<ID>) =>
   (privateIds.size ? snapshots.filter((entry) => !entry.workspaceId || !privateIds.has(entry.workspaceId)) : snapshots).slice(0, 80))
 const persistedPrefix = <T>(items: T[], limit: number): T[] => items.length > limit ? items.slice(0, limit) : items
@@ -458,6 +431,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
   promptDialog: null,
   contextMenu: null,
   keepAwakeTabIds: [],
+  agentAwakeTabIds: [],
 
   hydrate: (data) => {
     const shouldRestore = shouldRestoreTabsOnStartup(data)
@@ -505,6 +479,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
       tabs: restoredTabs,
       splitView: restoredSplitView,
       keepAwakeTabIds: [],
+      coverHistoryPreview: undefined,
       hydrated: true
     })
     if (restoredTabs.length === 0 || !activeTabInWorkspace(get(), data.activeWorkspaceId)) {
@@ -544,8 +519,12 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
     ))
   },
   setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),
-  setSidePanelOpen: (open) => set({ sidePanelOpen: open }),
-  setActiveSidePanel: (view) => set({ activeSidePanel: view, sidePanelOpen: true }),
+  setSidePanelOpen: (open) => set((state) => ({ sidePanelOpen: open, coverHistoryPreview: open ? state.coverHistoryPreview : undefined })),
+  setActiveSidePanel: (view) => set((state) => ({
+    activeSidePanel: view,
+    sidePanelOpen: true,
+    coverHistoryPreview: view === 'history' ? state.coverHistoryPreview : undefined
+  })),
   setFocusMode: (enabled) => set({ focusMode: enabled }),
   setSplitView: (enabled, secondaryTabId, primaryTabId) =>
     set((state) => {
@@ -604,6 +583,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
     const snapshot = buildSessionSnapshot(state, state.activeWorkspaceId, undefined, 'workspace-switch')
     set((current) => ({
       activeWorkspaceId: workspaceId,
+      coverHistoryPreview: undefined,
       splitView: disabledSplitView(current.splitView.ratio),
       sessionSnapshots: appendSessionSnapshot(current.sessionSnapshots, snapshot)
     }))
@@ -612,10 +592,10 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
     }
   },
 
-  createWorkspace: (name, color = '#74e7ff', isPrivate = false) => {
+  createWorkspace: (name, color = '#74e7ff', isPrivate = false, id = createId('workspace')) => {
     const now = Date.now()
     const workspace: Workspace = {
-      id: createId('workspace'),
+      id,
       name: name.trim() || 'Untitled',
       icon: isPrivate ? 'Shield' : 'Sparkles',
       color,
@@ -678,7 +658,10 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
     const nextWorkspace = state.workspaces.find((workspace) => workspace.id !== workspaceId)
     if (!nextWorkspace) return
     const deleted = state.workspaces.find((workspace) => workspace.id === workspaceId)
-    if (deleted && resolveWorkspaceIdentity(deleted).sessionMode === 'ephemeral') {
+    if (isTemporaryWorkspace(deleted)) {
+      for (const tab of state.tabs) {
+        if (tab.identityWorkspaceId === workspaceId && tab.workspaceId !== workspaceId) get().closeTab(tab.id, { skipUnload: true })
+      }
       // Its tabs unmount first; then the in-memory session's state ends.
       setTimeout(() => void window.vast.privacy.endPrivateWorkspace(workspaceId), 0)
     }
@@ -933,9 +916,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
     if (!state.onboarding?.completed && matchesInternalUrl(tab.url, INTERNAL_ONBOARDING_URL)) {
       set({ onboarding: { completed: true, revision: ONBOARDING_STATE_REVISION } })
     }
-    const workspace = state.workspaces.find((item) => item.id === tab.workspaceId)
-    const identityWorkspace = state.workspaces.find((item) => item.id === tab.identityWorkspaceId) ?? workspace
-    const ephemeralIdentity = identityWorkspace?.identity?.sessionMode === 'ephemeral' || identityWorkspace?.isPrivate
+    const ephemeralIdentity = isPrivateTab(tab, privateWorkspaceIds(state.workspaces))
     const workspaceTabs = state.tabs.filter((item) => item.workspaceId === tab.workspaceId)
     const closingIndex = workspaceTabs.findIndex((item) => item.id === tabId)
     const replacement =
@@ -1026,44 +1007,32 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
 
   addHistoryEntry: (entry) => {
     if (isInternalUrl(entry.url)) return
-    const workspace = entry.workspaceId ? get().workspaces.find((item) => item.id === entry.workspaceId) : undefined
-    if (workspace?.isPrivate) return
-    if (get().settings.privacy.disableHistory) return
-    if (get().settings.privacy.fakeHistoryEnabled) {
-      set((state) => ({ history: upsertFakeHistory(state.history, entry.workspaceId) }))
-      return
+    const state = get()
+    const tab = state.tabs.find(({ id }) => id === entry.tabId)
+    if (!tab || isPrivateTab(tab, privateWorkspaceIds(state.workspaces))) return
+    const { workspaceId } = tab
+    const paused = pausedHistoryWorkspaceIds(state.workspaces, state.settings.privacy.disableHistory)
+    if (paused.has(workspaceId)) return
+    const matches = (item: HistoryEntry, url: string | undefined): boolean => item.workspaceId === workspaceId && item.url === url
+    const replaced = state.history.find((item) => matches(item, entry.replacesUrl))
+    const existing = replaced ?? state.history.find((item) => matches(item, entry.url))
+    const nextEntry: HistoryEntry = {
+      id: existing?.id ?? createId('history'),
+      title: entry.title || existing?.title || titleFromUrl(entry.url),
+      url: entry.url,
+      favicon: entry.favicon || existing?.favicon,
+      visitCount: (existing?.visitCount ?? 0) + (replaced ? 0 : 1),
+      lastVisitedAt: Date.now(),
+      workspaceId
     }
-    const now = Date.now()
-    set((state) => {
-      const replaced = entry.replacesUrl ? state.history.find((item) => item.url === entry.replacesUrl) : undefined
-      if (replaced) {
-        const nextEntry: HistoryEntry = { ...replaced, url: entry.url, title: entry.title || replaced.title, favicon: entry.favicon || replaced.favicon, lastVisitedAt: now }
-        return { history: [nextEntry, ...state.history.filter((item) => item.url !== entry.url && item.url !== entry.replacesUrl)] }
-      }
-      const existing = state.history.find((item) => item.url === entry.url)
-      const nextEntry: HistoryEntry = existing
-        ? {
-            ...existing,
-            title: entry.title || existing.title,
-            favicon: entry.favicon || existing.favicon,
-            visitCount: existing.visitCount + 1,
-            lastVisitedAt: now,
-            workspaceId: entry.workspaceId ?? existing.workspaceId
-          }
-        : {
-            id: createId('history'),
-            title: entry.title || titleFromUrl(entry.url),
-            url: entry.url,
-            favicon: entry.favicon,
-            visitCount: 1,
-            lastVisitedAt: now,
-            workspaceId: entry.workspaceId
-          }
-      return {
-        history: [nextEntry, ...state.history.filter((item) => item.url !== entry.url)].slice(0, 1000)
-      }
-    })
+    const remaining = state.history.filter((item) => !matches(item, entry.url) && !matches(item, entry.replacesUrl))
+    set({ history: limitRecordedHistory([nextEntry, ...remaining], paused) })
   },
+
+  syncWorkspaceHistoryPolicy: (workspaceId, policy) => set((state) => ({
+    workspaces: state.workspaces.map((workspace) => workspace.id === workspaceId ? { ...workspace, historyPolicy: policy } : workspace),
+    coverHistoryPreview: state.coverHistoryPreview?.workspaceId === workspaceId ? undefined : state.coverHistoryPreview
+  })),
 
   clearHistory: () => set({ history: [] }),
 
@@ -1075,7 +1044,10 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
   },
 
   restoreHistoryEntries: (entries) => {
-    if (entries.length) set((state) => ({ history: mergeRestoredHistory(state.history, entries) }))
+    const state = get()
+    const paused = pausedHistoryWorkspaceIds(state.workspaces, state.settings.privacy.disableHistory)
+    const allowed = entries.filter((entry) => !historyEntryIsPaused(entry, paused))
+    if (allowed.length) set({ history: limitRecordedHistory(mergeRestoredHistory(state.history, allowed, Infinity), paused) })
   },
 
   addBookmark: (bookmark) => {
@@ -1471,7 +1443,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
 
   updateSettings: (patch) => {
     set((state) => {
-      const keyboardShortcuts: Record<string, string> = { ...state.settings.keyboardShortcuts }
+      const keyboardShortcuts = patch.keyboardShortcuts ? { ...state.settings.keyboardShortcuts } : state.settings.keyboardShortcuts
       for (const [key, value] of Object.entries(patch.keyboardShortcuts ?? {})) {
         if (value) keyboardShortcuts[key] = value
       }
@@ -1525,11 +1497,11 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
         ...state.settings.commandPalette,
         ...patch.commandPalette
       }
-      const fakeHistoryActivated = patch.privacy?.fakeHistoryEnabled === true && !state.settings.privacy.fakeHistoryEnabled
       return {
         settings: {
           ...state.settings,
           ...patch,
+          downloads: { ...state.settings.downloads, ...patch.downloads },
           layoutMode,
           appearance,
           advanced,
@@ -1543,8 +1515,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
           extensionMenu,
           commandPalette,
           keyboardShortcuts
-        },
-        history: fakeHistoryActivated ? fakeHistoryBatch(state.activeWorkspaceId) : state.history
+        }
       }
     })
   },
@@ -1641,6 +1612,24 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
 
 export const selectActiveWorkspace = (state: BrowserState): Workspace | undefined =>
   state.workspaces.find((workspace) => workspace.id === state.activeWorkspaceId)
+
+const noHistory: HistoryEntry[] = []
+let historyVisibilityScope: { workspaces: Workspace[]; disableHistory: boolean; paused: Set<ID> } | undefined
+const visibleHistory = memoizeProjection((history: HistoryEntry[], paused: ReadonlySet<ID>) =>
+  paused.size ? history.filter((entry) => !historyEntryIsPaused(entry, paused)) : history)
+
+export function selectVisibleRecordedHistory(state: BrowserState): HistoryEntry[] {
+  const { disableHistory } = state.settings.privacy
+  if (workspaceHistoryMode(selectActiveWorkspace(state), disableHistory) !== 'record') return noHistory
+  if (historyVisibilityScope?.workspaces !== state.workspaces || historyVisibilityScope.disableHistory !== disableHistory) {
+    historyVisibilityScope = {
+      workspaces: state.workspaces,
+      disableHistory,
+      paused: pausedHistoryWorkspaceIds(state.workspaces, disableHistory)
+    }
+  }
+  return visibleHistory(state.history, historyVisibilityScope.paused)
+}
 
 export const selectActiveTab = (state: BrowserState): Tab | undefined => {
   const workspace = selectActiveWorkspace(state)

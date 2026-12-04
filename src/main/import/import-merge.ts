@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { BrowserImportDataType, BrowserSourceSnapshot, ImportedBookmarkEntry } from '../../shared/browser-import.ts'
 import type { Bookmark, BookmarkFolder, HistoryEntry, PersistedData } from '../../shared/types.ts'
+import { historyEntryIsPaused, pausedHistoryWorkspaceIds } from '../../shared/history-policy.ts'
 
 const MAX_BOOKMARKS = 5_000
 const MAX_FOLDERS = 1_000
@@ -129,7 +130,18 @@ export function mergeImportCandidate(
     if (snapshot.categories.history.status === 'failed' || snapshot.categories.history.status === 'unavailable') {
       counts.history.failed++
     } else {
-      const indexByUrl = new Map(history.map((item, index) => [item.url, index]))
+      const paused = pausedHistoryWorkspaceIds(current.workspaces, current.settings.privacy.disableHistory)
+      const indexByUrl = new Map<string, number>()
+      // Imported history is profile-wide. An existing unscoped import wins,
+      // followed by the newest matching row in a recording workspace.
+      history.forEach((item, index) => {
+        if (historyEntryIsPaused(item, paused)) return
+        const match = indexByUrl.get(item.url)
+        if (match === undefined || (history[match].workspaceId && !item.workspaceId) ||
+            (Boolean(history[match].workspaceId) === Boolean(item.workspaceId) && item.lastVisitedAt > history[match].lastVisitedAt)) {
+          indexByUrl.set(item.url, index)
+        }
+      })
       const originalIds = new Set(history.map((item) => item.id))
       const proposedIds = new Set(originalIds)
       const addedIds = new Set<string>()
@@ -153,7 +165,10 @@ export function mergeImportCandidate(
           }
           continue
         }
-        const id = stableId('history', [entry.url])
+        const legacyId = stableId('history', [entry.url])
+        // Older versions could reassign a previously imported row to a
+        // workspace on a later navigation, retaining its original import ID.
+        const id = proposedIds.has(legacyId) ? stableId('history', ['profile', entry.url]) : legacyId
         if (proposedIds.has(id)) { counts.history.failed++; continue }
         const item: HistoryEntry = {
           id, title: entry.title.trim().slice(0, 4096) || entry.url, url: entry.url,

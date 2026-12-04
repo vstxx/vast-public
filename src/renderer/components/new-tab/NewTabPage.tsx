@@ -7,7 +7,7 @@ import { formatRelativeTime } from '../../lib/format'
 import { paintableImageUrl } from '../../lib/paintable-image-url'
 import { isSafeLoadUrl, resolveAddressInput, resolveNewTabSearchInput } from '../../lib/url'
 import { useBrowserRuntime } from '../../app/browser-runtime'
-import { useBrowserStore, selectActiveWorkspace } from '../../store/browser-store'
+import { useBrowserStore, selectActiveWorkspace, selectVisibleRecordedHistory } from '../../store/browser-store'
 import { Favicon } from '../ui/Favicon'
 import { VastSelect } from '../ui/VastSelect'
 
@@ -65,7 +65,7 @@ export function NewTabPage({ tab }: { tab: Tab }): JSX.Element {
   const updateQuickLink = useBrowserStore((state) => state.updateQuickLink)
   const removeQuickLink = useBrowserStore((state) => state.removeQuickLink)
   const addQuickLink = useBrowserStore((state) => state.addQuickLink)
-  const history = useBrowserStore((state) => state.history)
+  const history = useBrowserStore(selectVisibleRecordedHistory)
   const bookmarks = useBrowserStore((state) => state.bookmarks)
   const notes = useBrowserStore((state) => state.notes)
   const tabs = useBrowserStore((state) => state.tabs)
@@ -259,7 +259,6 @@ export function NewTabPage({ tab }: { tab: Tab }): JSX.Element {
               ariaLabel="Workspace"
               className="min-w-48"
               buttonClassName="h-9 min-h-9"
-              align="start"
             />
           </div>
 

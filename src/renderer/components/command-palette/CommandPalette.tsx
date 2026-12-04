@@ -42,10 +42,11 @@ import { getFeatureState, VastFeatures, type FeatureId, type FeatureState } from
 import type { BrowserSettings, Command } from '../../../shared/types'
 import { useBrowserRuntime } from '../../app/browser-runtime'
 import { formatRelativeTime } from '../../lib/format'
+import { historyFrecencyBoost } from '../../lib/address-suggestions'
 import { looksLikeUrl, paletteUrlKey, parsePaletteQuery, preparePaletteItem, scorePaletteItem, type PaletteScope } from '../../lib/palette-search'
 import { getSearchEngine } from '../../lib/url'
 import { deleteHistory } from '../../lib/history-actions'
-import { useBrowserStore } from '../../store/browser-store'
+import { selectVisibleRecordedHistory, useBrowserStore } from '../../store/browser-store'
 import { VideoAudioMark } from '../avidae/VideoAudioBrand'
 import { Favicon } from '../ui/Favicon'
 import { useVastConfirm } from '../ui/useVastConfirm'
@@ -81,12 +82,6 @@ const SCOPE_KIND: Record<PaletteScope, PaletteKind> = {
 const KIND_PRIORITY: Record<PaletteKind, number> = { tab: 3, bookmark: 2, history: 1, note: 0, command: 0 }
 const SECTION_LIMIT: Partial<Record<Command['section'], number>> = { Tabs: 8, Bookmarks: 6, History: 8, Notes: 5 }
 
-function historyBoost(visitCount: number, lastVisitedAt: number, now: number): number {
-  const age = now - lastVisitedAt
-  const recency = age < 86_400_000 ? 10 : age < 7 * 86_400_000 ? 5 : 0
-  return Math.min(24, Math.log2(visitCount + 1) * 6) + recency
-}
-
 const commandSectionOrder: Command['section'][] = ['Actions', 'Navigation', 'Tabs', 'Workspaces', 'Bookmarks', 'History', 'Notes', 'Settings', 'Search']
 
 export function CommandPalette(): JSX.Element | null {
@@ -99,7 +94,7 @@ export function CommandPalette(): JSX.Element | null {
   const setActiveWorkspace = useBrowserStore((state) => state.setActiveWorkspace)
   const workspaces = useBrowserStore((state) => state.workspaces)
   const tabs = useBrowserStore((state) => state.tabs)
-  const history = useBrowserStore((state) => state.history)
+  const history = useBrowserStore(selectVisibleRecordedHistory)
   const bookmarks = useBrowserStore((state) => state.bookmarks)
   const notes = useBrowserStore((state) => state.notes)
   const macros = useBrowserStore((state) => state.macros)
@@ -439,6 +434,17 @@ export function CommandPalette(): JSX.Element | null {
         perform: () => confirmClearAllHistory(confirm)
       },
       {
+        id: 'delete-browsing-data',
+        title: 'Delete browsing data',
+        subtitle: 'History, cookies, cache and more, by time range',
+        section: 'History',
+        keywords: ['clear', 'cookies', 'cache', 'site data', 'site memory', 'clear on exit', 'privacy'],
+        perform: () => {
+          setSettingsOpen(true)
+          window.setTimeout(() => window.dispatchEvent(new CustomEvent('vast-open-settings-section', { detail: { section: 'Privacy' } })), 0)
+        }
+      },
+      {
         id: 'copy-url',
         title: 'Copy current URL',
         section: 'Actions',
@@ -526,7 +532,7 @@ export function CommandPalette(): JSX.Element | null {
       url: entry.url,
       favicon: entry.favicon,
       section: 'History',
-      boost: historyBoost(entry.visitCount, entry.lastVisitedAt, now),
+      boost: historyFrecencyBoost(entry.visitCount, entry.lastVisitedAt, now),
       perform: () => runtime.openUrlInNewTab(entry.url)
     }))
 
@@ -839,7 +845,7 @@ function CommandGlyph({
   if (command.id === 'reopen-tab') return <RotateCcw className={className} />
   if (command.id === 'toggle-split') return <SplitSquareHorizontal className={className} />
   if (command.id === 'settings') return <Settings className={className} />
-  if (command.id === 'clear-history') return <Trash2 className={className} />
+  if (command.id === 'clear-history' || command.id === 'delete-browsing-data') return <Trash2 className={className} />
   if (command.id === 'copy-url' || command.id === 'copy-title') return <Copy className={className} />
   if (command.id === 'bookmark-current') return <Star className={className} />
   if (command.id === 'reading-list-current') return <PanelRight className={className} />

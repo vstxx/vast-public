@@ -15,33 +15,81 @@ document.addEventListener('click',async(event)=>{
   }catch(error){alert(error.message)}finally{button.disabled=false}
 })
 
-document.querySelector('#create-extension-form')?.addEventListener('submit',async(event)=>{
-  event.preventDefault()
-  const form=event.currentTarget
-  const button=form.querySelector('button[type="submit"]')
-  button.disabled=true
-  try{
-    const data=Object.fromEntries(new FormData(form))
-    await mutate('/v1/publisher/extensions',JSON.stringify(data))
-    location.reload()
-  }catch(error){alert(error.message)}finally{button.disabled=false}
+function dashboardForm(selector, waiting, submit) {
+  for (const form of document.querySelectorAll(selector)) {
+    const button = form.querySelector('button[type="submit"]')
+    const status = form.querySelector('.dashboard-status')
+    form.addEventListener('submit', async event => {
+      event.preventDefault()
+      if (button.disabled) return
+      const fields = Object.fromEntries(new FormData(form))
+      button.disabled = true
+      status.hidden = false
+      status.dataset.state = 'pending'
+      status.textContent = waiting
+      try {
+        await submit(form, fields, status)
+      } catch (error) {
+        status.dataset.state = 'error'
+        status.textContent = error.message
+      } finally {
+        button.disabled = false
+      }
+    })
+  }
+}
+
+for (const form of document.querySelectorAll('#create-extension-form, .listing-data-form')) {
+  const { dataPractice, privacyPolicyUrl, remoteServices } = form.elements
+  const sync = () => {
+    const external = dataPractice.value === 'external-processing'
+    remoteServices.disabled = !external
+    remoteServices.required = external
+    remoteServices.closest('label').hidden = !external
+    privacyPolicyUrl.required = external
+  }
+  dataPractice.addEventListener('change', sync)
+  sync()
+}
+
+const createForm = document.querySelector('#create-extension-form')
+if (createForm) {
+  const { name, slug } = createForm.elements
+  let edited = false
+  slug.addEventListener('input', () => { edited = Boolean(slug.value) })
+  name.addEventListener('input', () => {
+    if (!edited) slug.value = name.value.normalize('NFKD').toLowerCase().replace(/\p{M}/gu, '')
+      .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 64).replace(/-$/, '')
+  })
+}
+
+dashboardForm('#create-extension-form', 'Creating listing…', async (_form, fields) => {
+  const { id } = await mutate('/v1/publisher/extensions', JSON.stringify(fields))
+  location.assign(`/dashboard?extension=${encodeURIComponent(id)}`)
 })
 
-document.querySelector('#accept-terms-form')?.addEventListener('submit',async(event)=>{
-  event.preventDefault()
-  const button=event.currentTarget.querySelector('button[type="submit"]')
-  button.disabled=true
-  try{await mutate('/v1/publisher/terms/accept',JSON.stringify({accepted:true}));location.reload()}catch(error){alert(error.message)}finally{button.disabled=false}
+dashboardForm('#accept-terms-form', 'Accepting terms…', async () => {
+  await mutate('/v1/publisher/terms/accept', JSON.stringify({ accepted: true }))
+  location.reload()
 })
 
-for(const form of document.querySelectorAll('.listing-data-form'))form.addEventListener('submit',async(event)=>{
-  event.preventDefault()
-  const button=form.querySelector('button[type="submit"]')
-  button.disabled=true
-  try{
-    await mutate(`/v1/publisher/extensions/${encodeURIComponent(form.dataset.extensionId)}/data-practices`,JSON.stringify(Object.fromEntries(new FormData(form))))
-    location.reload()
-  }catch(error){alert(error.message)}finally{button.disabled=false}
+dashboardForm('.listing-data-form', 'Saving data practices…', async (form, fields, status) => {
+  await mutate(`/v1/publisher/extensions/${encodeURIComponent(form.dataset.extensionId)}/data-practices`, JSON.stringify(fields))
+  status.dataset.state = 'success'
+  status.textContent = 'Data practices saved.'
+})
+
+function refreshDashboardRelease(id) {
+  history.replaceState(null, '', '#' + encodeURIComponent(id))
+  location.reload()
+}
+
+const activeRelease = document.getElementById(location.hash.slice(1))
+if (activeRelease?.matches('.dashboard-release')) activeRelease.open = true
+
+dashboardForm('.dashboard-submit', 'Submitting release…', async (form, fields) => {
+  await mutate(form.dataset.url, JSON.stringify({ warrantyAccepted: fields.warrantyAccepted === 'on' }))
+  refreshDashboardRelease(form.closest('.dashboard-release').id)
 })
 
 document.querySelector('#report-extension-form')?.addEventListener('submit',async(event)=>{
@@ -68,27 +116,18 @@ for(const input of document.querySelectorAll('.file-picker input[type="file"]'))
   if(name)name.textContent=input.files?.[0]?.name||name.dataset.empty||'No file selected'
 })
 
-for(const form of document.querySelectorAll('.upload-form:not(.media-upload-form)'))form.addEventListener('submit',async(event)=>{
-  event.preventDefault()
-  const input=form.querySelector('input[type="file"]')
-  const file=input.files?.[0]
-  if(!file)return
-  const button=form.querySelector('button[type="submit"]')
-  button.disabled=true
-  try{
-    await mutate(`/v1/publisher/extensions/${encodeURIComponent(form.dataset.extensionId)}/releases`,file,'application/vnd.vast.extension+zip')
-    location.reload()
-  }catch(error){alert(error.message)}finally{button.disabled=false}
+dashboardForm('.upload-form:not(.media-upload-form)', 'Validating package…', async form => {
+  const file = form.querySelector('input[type="file"]').files[0]
+  const { releaseId } = await mutate(`/v1/publisher/extensions/${encodeURIComponent(form.dataset.extensionId)}/releases`, file, 'application/vnd.vast.extension+zip')
+  refreshDashboardRelease(releaseId)
 })
 
-for(const form of document.querySelectorAll('.media-upload-form'))form.addEventListener('submit',async(event)=>{
-  event.preventDefault()
-  const file=form.querySelector('input[type="file"]').files?.[0]
-  if(!file)return
-  const button=form.querySelector('button[type="submit"]')
-  button.disabled=true
-  try{
-    await mutate(`/v1/publisher/extensions/${encodeURIComponent(form.dataset.extensionId)}/media?kind=${encodeURIComponent(form.dataset.kind)}`,file,file.type)
-    location.reload()
-  }catch(error){alert(error.message)}finally{button.disabled=false}
+dashboardForm('.media-upload-form', 'Uploading image…', async (form, _fields, status) => {
+  const file = form.querySelector('input[type="file"]').files[0]
+  const { extensionId, kind } = form.dataset
+  await mutate(`/v1/publisher/extensions/${encodeURIComponent(extensionId)}/media?kind=${encodeURIComponent(kind)}`, file, file.type)
+  form.reset()
+  form.querySelector('[data-file-name]').textContent = 'No file selected'
+  status.dataset.state = 'success'
+  status.textContent = kind === 'icon' ? 'Catalog icon updated.' : 'Screenshot added.'
 })

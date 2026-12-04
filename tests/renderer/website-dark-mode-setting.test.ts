@@ -17,8 +17,8 @@ function cssBlock(selector: string): string {
   return match[0]
 }
 
-test('website forced dark mode defaults off', () => {
-  assert.match(constantsSource, /forceDarkModeWebsites:\s*false/)
+test('website forced dark mode defaults on', () => {
+  assert.match(constantsSource, /forceDarkModeWebsites:\s*true/)
 })
 
 test('main process does not force website dark mode unless setting is enabled', () => {

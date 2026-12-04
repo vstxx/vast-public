@@ -56,6 +56,7 @@ export interface PageState {
   total: number
   error: string | null
   kept: number
+  displayMode?: DisplayMode
 }
 
 // Content script -> service worker.
@@ -67,6 +68,7 @@ export type ContentRequest =
   | { scope: typeof SCOPE; type: 'content:cancel' }
   | { scope: typeof SCOPE; type: 'content:selection-request'; text: string }
   | { scope: typeof SCOPE; type: 'content:download'; source: string; target: string }
+  | { scope: typeof SCOPE; type: 'content:cancel-route-download'; source: string; target: string }
   | { scope: typeof SCOPE; type: 'content:auto-check'; declared: string | null; sample: string }
   | { scope: typeof SCOPE; type: 'content:open-options' }
 
@@ -75,17 +77,18 @@ export type PageCommand =
   | { scope: typeof SCOPE; type: 'page:translate'; source: string; target: string; displayMode: DisplayMode }
   | { scope: typeof SCOPE; type: 'page:restore' }
   | { scope: typeof SCOPE; type: 'page:state' }
-  | { scope: typeof SCOPE; type: 'page:selection'; text: string; target: string; targets: string[] }
+  | { scope: typeof SCOPE; type: 'page:selection'; text: string; target: string; sources: string[]; targets: string[] }
   | { scope: typeof SCOPE; type: 'page:offer'; source: string; target: string; displayMode: DisplayMode; targets: string[] }
 
 // Extension pages (popup, options) -> service worker.
 export type UiRequest =
   | { scope: typeof SCOPE; type: 'ui:tab' }
-  | { scope: typeof SCOPE; type: 'ui:translate'; tabId: number; source: string; target: string }
+  | { scope: typeof SCOPE; type: 'ui:translate'; tabId: number; source: string; target: string; displayMode?: DisplayMode }
   | { scope: typeof SCOPE; type: 'ui:restore'; tabId: number }
   | { scope: typeof SCOPE; type: 'ui:route'; source: string; target: string }
   | { scope: typeof SCOPE; type: 'ui:download'; source: string; target: string }
   | { scope: typeof SCOPE; type: 'ui:cancel-download'; pairKey: string }
+  | { scope: typeof SCOPE; type: 'ui:cancel-route-download'; source: string; target: string }
   | { scope: typeof SCOPE; type: 'ui:models' }
   | { scope: typeof SCOPE; type: 'ui:delete-model'; pairKey: string }
   | { scope: typeof SCOPE; type: 'ui:delete-all-models' }
@@ -99,6 +102,7 @@ export type EngineRequest =
   | { scope: typeof SCOPE; type: 'engine:route'; source: string; target: string }
   | { scope: typeof SCOPE; type: 'engine:download'; source: string; target: string }
   | { scope: typeof SCOPE; type: 'engine:cancel-download'; pairKey: string }
+  | { scope: typeof SCOPE; type: 'engine:cancel-route-download'; source: string; target: string }
   | { scope: typeof SCOPE; type: 'engine:models' }
   | { scope: typeof SCOPE; type: 'engine:delete-model'; pairKey: string }
   | { scope: typeof SCOPE; type: 'engine:delete-all-models' }
@@ -148,6 +152,7 @@ export function parseContentRequest(value: unknown): ContentRequest | null {
       return boundedString(value.sample, LIMITS.sampleChars) && declared(value.declared) ? value as ContentRequest : null
     case 'content:route':
     case 'content:download':
+    case 'content:cancel-route-download':
       return isLanguageCode(value.source) && isLanguageCode(value.target) ? value as ContentRequest : null
     case 'content:state':
       return parsePageState(value.state) ? value as ContentRequest : null
@@ -168,6 +173,7 @@ export function parsePageState(value: unknown): PageState | null {
   if (!statuses.includes(value.status as string) || !count(value.done) || !count(value.total) || !count(value.kept)) return null
   if (!(value.source === null || isLanguageCode(value.source)) || !(value.target === null || isLanguageCode(value.target))) return null
   if (!(value.error === null || boundedString(value.error, 500))) return null
+  if (value.displayMode !== undefined && value.displayMode !== 'replace' && value.displayMode !== 'bilingual') return null
   return value as unknown as PageState
 }
 
@@ -184,11 +190,12 @@ export function parseUiRequest(value: unknown): UiRequest | null {
     case 'ui:settings-changed':
       return value as UiRequest
     case 'ui:translate':
-      return tab && languages ? value as UiRequest : null
+      return tab && languages && (value.displayMode === undefined || value.displayMode === 'replace' || value.displayMode === 'bilingual') ? value as UiRequest : null
     case 'ui:restore':
       return tab ? value as UiRequest : null
     case 'ui:route':
     case 'ui:download':
+    case 'ui:cancel-route-download':
       return languages ? value as UiRequest : null
     case 'ui:cancel-download':
     case 'ui:delete-model':
@@ -209,7 +216,7 @@ export function parsePageCommand(value: unknown): PageCommand | null {
     case 'page:offer':
       return isLanguageCode(value.source) && isLanguageCode(value.target) && (value.displayMode === 'replace' || value.displayMode === 'bilingual') && Array.isArray(value.targets) && value.targets.every(isLanguageCode) ? value as PageCommand : null
     case 'page:selection':
-      return boundedString(value.text, LIMITS.selectionChars) && isLanguageCode(value.target) && Array.isArray(value.targets) && value.targets.every(isLanguageCode) ? value as PageCommand : null
+      return boundedString(value.text, LIMITS.selectionChars * 4) && isLanguageCode(value.target) && Array.isArray(value.sources) && value.sources.every(isLanguageCode) && Array.isArray(value.targets) && value.targets.every(isLanguageCode) ? value as PageCommand : null
     default:
       return null
   }

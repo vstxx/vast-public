@@ -1,5 +1,5 @@
 diff --git a/shell/browser/api/electron_api_web_request.cc b/shell/browser/api/electron_api_web_request.cc
-index 3975e06e94d4522d11a6f30e04f0c84f8d3a1e14..62866bc3643f2938c2ee24b103edf9af81e66d19 100644
+index 73a0241d1affb7f423e65d9a65fa45c6c26a1c2a..182d00c589b472eba26551c2cf042f3642eed23f 100644
 --- a/shell/browser/api/electron_api_web_request.cc
 +++ b/shell/browser/api/electron_api_web_request.cc
 @@ -934,13 +934,16 @@ void WebRequest::HandleSimpleEvent(SimpleEvent event,
@@ -36,10 +36,10 @@ index 429c353be3691929583a566d15315551aa6b776c..74b2a0706603dcf6667111e438111ad7
    class RequestFilter {
     public:
 diff --git a/shell/browser/electron_browser_client.cc b/shell/browser/electron_browser_client.cc
-index 3ae2ac555b965395db295f3c1255979f30ffba0d..f442c55b084e6afa05ca22d8790a23308914174b 100644
+index 0a0b7f4f0bf180451ddad288f370b219ac81ffdd..d77e344891467aa923223890311bb17dc4a40038 100644
 --- a/shell/browser/electron_browser_client.cc
 +++ b/shell/browser/electron_browser_client.cc
-@@ -175,6 +175,7 @@
+@@ -176,6 +176,7 @@
  #include "extensions/browser/api/mime_handler_private/mime_handler_private.h"
  #include "extensions/browser/api/web_request/extension_web_request_event_router.h"
  #include "extensions/browser/api/web_request/web_request_api.h"
@@ -47,7 +47,7 @@ index 3ae2ac555b965395db295f3c1255979f30ffba0d..f442c55b084e6afa05ca22d8790a2330
  #include "extensions/browser/browser_context_keyed_api_factory.h"
  #include "extensions/browser/event_router.h"
  #include "extensions/browser/extension_host.h"
-@@ -1644,19 +1645,9 @@ void ElectronBrowserClient::CreateWebSocket(
+@@ -1692,19 +1693,9 @@ void ElectronBrowserClient::CreateWebSocket(
    auto* web_request = api::WebRequest::FromOrCreate(isolate, browser_context);
    DCHECK(web_request);
  
@@ -70,15 +70,19 @@ index 3ae2ac555b965395db295f3c1255979f30ffba0d..f442c55b084e6afa05ca22d8790a2330
  
    ProxyingWebSocket::StartProxying(
        web_request, std::move(factory), url, site_for_cookies, user_agent,
-@@ -1688,28 +1679,8 @@ void ElectronBrowserClient::WillCreateURLLoaderFactory(
-       api::WebRequest::FromOrCreate(isolate, browser_context);
-   DCHECK(web_request);
+@@ -1738,33 +1729,8 @@ void ElectronBrowserClient::WillCreateURLLoaderFactory(
+   auto* protocol_registry =
+       ProtocolRegistry::FromBrowserContext(browser_context);
  
 -#if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)
--  // Factories for requests made from the main process (e.g. net.fetch) have
--  // no frame and are not routed through extensions.
+-  // Factories for requests made from the main process (e.g. net.fetch) or
+-  // non-network worker main script loads have no frame or renderer process ID
+-  // and are not routed through extensions.
 -  const bool is_browser_process_request =
--      type == URLLoaderFactoryType::kNavigation && !frame_host;
+-      (type == URLLoaderFactoryType::kNavigation ||
+-       type == URLLoaderFactoryType::kWorkerMainResource) &&
+-      render_process_id == content::ChildProcessHost::kInvalidUniqueID &&
+-      !frame_host;
 -  if (!web_request->HasListener() && !is_browser_process_request) {
 -    auto* web_request_api = extensions::BrowserContextKeyedAPIFactory<
 -        extensions::WebRequestAPI>::Get(browser_context);
@@ -92,7 +96,8 @@ index 3ae2ac555b965395db295f3c1255979f30ffba0d..f442c55b084e6afa05ca22d8790a2330
 -
 -    if (bypass_redirect_checks)
 -      *bypass_redirect_checks = used_proxy_for_web_request;
--    if (used_proxy_for_web_request)
+-    if (used_proxy_for_web_request &&
+-        protocol_registry->intercept_handlers().empty())
 -      return;
 -  }
 -#endif
@@ -101,7 +106,7 @@ index 3ae2ac555b965395db295f3c1255979f30ffba0d..f442c55b084e6afa05ca22d8790a2330
  
    auto [proxied_receiver, target_factory_remote] = factory_builder.Append();
  
-@@ -2226,10 +2197,56 @@ ElectronBrowserClient::CreateLoginDelegate(
+@@ -2279,10 +2245,56 @@ ElectronBrowserClient::CreateLoginDelegate(
      bool first_auth_attempt,
      content::GuestPageHolder* guest_page_holder,
      content::LoginDelegate::LoginAuthRequiredCallback auth_required_callback) {
@@ -538,12 +543,14 @@ index 92a0e4d0db50ae12a4e9f4519313d3522bf8f7c8..110e7244b201a88698742f6a16f2de1a
    base::WeakPtrFactory<LoginHandler> weak_factory_{this};
  };
 diff --git a/shell/browser/net/proxying_url_loader_factory.cc b/shell/browser/net/proxying_url_loader_factory.cc
-index ce5d9b9f9f43dcc3ed478d9cbf891dbf16e3a072..bc76dd2d6ff93f6b713cc1a4f15b6964d915badc 100644
+index ce5d9b9f9f43dcc3ed478d9cbf891dbf16e3a072..e9f93c450e830b078446018e4565bc28b8c4b08c 100644
 --- a/shell/browser/net/proxying_url_loader_factory.cc
 +++ b/shell/browser/net/proxying_url_loader_factory.cc
-@@ -13,6 +13,12 @@
+@@ -12,7 +12,14 @@
+ #include "base/functional/callback_helpers.h"
  #include "base/strings/string_split.h"
  #include "content/public/browser/browser_context.h"
++#include "content/public/browser/child_process_host.h"
  #include "content/public/browser/global_routing_id.h"
 +#include "content/public/browser/global_request_id.h"
 +#include "content/public/common/child_process_id_util.h"
@@ -554,7 +561,7 @@ index ce5d9b9f9f43dcc3ed478d9cbf891dbf16e3a072..bc76dd2d6ff93f6b713cc1a4f15b6964
  #include "extensions/browser/extension_navigation_ui_data.h"
  #include "mojo/public/cpp/bindings/self_owned_receiver.h"
  #include "net/base/completion_repeating_callback.h"
-@@ -37,6 +43,28 @@ namespace electron {
+@@ -37,6 +44,28 @@ namespace electron {
  
  namespace {
  
@@ -583,7 +590,7 @@ index ce5d9b9f9f43dcc3ed478d9cbf891dbf16e3a072..bc76dd2d6ff93f6b713cc1a4f15b6964
  class NoOpHeaderClient final : public network::mojom::TrustedHeaderClient {
   public:
    NoOpHeaderClient() = default;
-@@ -93,6 +121,16 @@ ProxyingURLLoaderFactory::InProgressRequest::InProgressRequest(
+@@ -93,6 +122,16 @@ ProxyingURLLoaderFactory::InProgressRequest::InProgressRequest(
        has_any_extra_headers_listeners_(network_service_request_id != 0 &&
                                         factory->web_request_ &&
                                         factory->web_request_->HasListener()) {
@@ -600,7 +607,7 @@ index ce5d9b9f9f43dcc3ed478d9cbf891dbf16e3a072..bc76dd2d6ff93f6b713cc1a4f15b6964
    // If there is a client error, clean up the request.
    target_client_.set_disconnect_handler(base::BindOnce(
        &ProxyingURLLoaderFactory::InProgressRequest::OnRequestError,
-@@ -123,6 +161,13 @@ ProxyingURLLoaderFactory::InProgressRequest::~InProgressRequest() {
+@@ -123,6 +162,13 @@ ProxyingURLLoaderFactory::InProgressRequest::~InProgressRequest() {
    // to reference state owned by this object.
    if (info_) {
      factory_->web_request_->OnRequestWillBeDestroyed(&info_.value());
@@ -614,7 +621,7 @@ index ce5d9b9f9f43dcc3ed478d9cbf891dbf16e3a072..bc76dd2d6ff93f6b713cc1a4f15b6964
    }
    if (on_before_send_headers_callback_) {
      std::move(on_before_send_headers_callback_)
-@@ -132,8 +177,73 @@ ProxyingURLLoaderFactory::InProgressRequest::~InProgressRequest() {
+@@ -132,8 +178,73 @@ ProxyingURLLoaderFactory::InProgressRequest::~InProgressRequest() {
      std::move(on_headers_received_callback_)
          .Run(net::ERR_ABORTED, std::nullopt, std::nullopt);
    }
@@ -688,7 +695,7 @@ index ce5d9b9f9f43dcc3ed478d9cbf891dbf16e3a072..bc76dd2d6ff93f6b713cc1a4f15b6964
  void ProxyingURLLoaderFactory::InProgressRequest::Restart() {
    UpdateRequestInfo();
    RestartInternal();
-@@ -170,18 +280,13 @@ void ProxyingURLLoaderFactory::InProgressRequest::RestartInternal() {
+@@ -170,18 +281,13 @@ void ProxyingURLLoaderFactory::InProgressRequest::RestartInternal() {
    // If the header client will be used, we start the request immediately, and
    // OnBeforeSendHeaders and OnSendHeaders will be handled there. Otherwise,
    // send these events before the request starts.
@@ -711,7 +718,7 @@ index ce5d9b9f9f43dcc3ed478d9cbf891dbf16e3a072..bc76dd2d6ff93f6b713cc1a4f15b6964
    redirect_url_ = GURL();
    int result = factory_->web_request_->OnBeforeRequest(
        &info_.value(), request_, continuation, &redirect_url_);
-@@ -213,6 +318,59 @@ void ProxyingURLLoaderFactory::InProgressRequest::RestartInternal() {
+@@ -213,6 +319,59 @@ void ProxyingURLLoaderFactory::InProgressRequest::RestartInternal() {
    continuation.Run(net::OK);
  }
  
@@ -771,7 +778,7 @@ index ce5d9b9f9f43dcc3ed478d9cbf891dbf16e3a072..bc76dd2d6ff93f6b713cc1a4f15b6964
  void ProxyingURLLoaderFactory::InProgressRequest::FollowRedirect(
      network::HttpRequestHeadersUpdateParams headers_update_params,
      const std::optional<GURL>& new_url) {
-@@ -335,6 +493,13 @@ void ProxyingURLLoaderFactory::InProgressRequest::OnComplete(
+@@ -335,6 +494,13 @@ void ProxyingURLLoaderFactory::InProgressRequest::OnComplete(
    target_client_->OnComplete(status);
    factory_->web_request_->OnCompleted(&info_.value(), request_,
                                        status.error_code);
@@ -785,17 +792,28 @@ index ce5d9b9f9f43dcc3ed478d9cbf891dbf16e3a072..bc76dd2d6ff93f6b713cc1a4f15b6964
  
    // Deletes |this|.
    factory_->RemoveRequest(network_service_request_id_, request_id_);
-@@ -345,6 +510,18 @@ bool ProxyingURLLoaderFactory::IsForServiceWorkerScript() const {
+@@ -345,6 +511,29 @@ bool ProxyingURLLoaderFactory::IsForServiceWorkerScript() const {
                                       URLLoaderFactoryType::kServiceWorkerScript;
  }
  
 +bool ProxyingURLLoaderFactory::ShouldDispatchToExtensions() const {
 +#if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)
-+  return browser_context_ &&
-+         browser_context_->intercept_state()->ExtensionInterception() &&
-+         !(loader_factory_type_ == content::ContentBrowserClient::
-+                                       URLLoaderFactoryType::kNavigation &&
-+           frame_routing_id_ == IPC::mojom::kRoutingIdNone);
++  using FactoryType = content::ContentBrowserClient::URLLoaderFactoryType;
++  if (!browser_context_ ||
++      !browser_context_->intercept_state()->ExtensionInterception()) {
++    return false;
++  }
++  // Browser-process navigations (e.g. net.fetch) have no frame. Non-network
++  // worker main script factories (upstream #55826) have neither a frame nor a
++  // renderer process, and the extension router requires one for non-navigation
++  // requests. Neither is visible to extensions, as in upstream's
++  // WillCreateURLLoaderFactory.
++  if (frame_routing_id_ != IPC::mojom::kRoutingIdNone)
++    return true;
++  if (loader_factory_type_ == FactoryType::kNavigation)
++    return false;
++  return !(loader_factory_type_ == FactoryType::kWorkerMainResource &&
++           render_process_id_ == content::ChildProcessHost::kInvalidUniqueID);
 +#else
 +  return false;
 +#endif
@@ -804,7 +822,7 @@ index ce5d9b9f9f43dcc3ed478d9cbf891dbf16e3a072..bc76dd2d6ff93f6b713cc1a4f15b6964
  void ProxyingURLLoaderFactory::InProgressRequest::OnLoaderCreated(
      mojo::PendingReceiver<network::mojom::TrustedHeaderClient> receiver) {
    // When CORS is involved there may be multiple network::URLLoader associated
-@@ -480,6 +657,46 @@ void ProxyingURLLoaderFactory::InProgressRequest::ContinueToBeforeSendHeaders(
+@@ -480,6 +669,46 @@ void ProxyingURLLoaderFactory::InProgressRequest::ContinueToBeforeSendHeaders(
    if (proxied_client_receiver_.is_bound())
      proxied_client_receiver_.Resume();
  
@@ -851,7 +869,7 @@ index ce5d9b9f9f43dcc3ed478d9cbf891dbf16e3a072..bc76dd2d6ff93f6b713cc1a4f15b6964
    auto continuation = base::BindRepeating(
        &InProgressRequest::ContinueToSendHeaders, weak_factory_.GetWeakPtr());
    // Note: In Electron onBeforeSendHeaders is called for all protocols.
-@@ -500,7 +717,7 @@ void ProxyingURLLoaderFactory::InProgressRequest::ContinueToBeforeSendHeaders(
+@@ -500,7 +729,7 @@ void ProxyingURLLoaderFactory::InProgressRequest::ContinueToBeforeSendHeaders(
      //
      // We pause the receiver here to prevent further client message processing.
      if (proxied_client_receiver_.is_bound())
@@ -860,7 +878,7 @@ index ce5d9b9f9f43dcc3ed478d9cbf891dbf16e3a072..bc76dd2d6ff93f6b713cc1a4f15b6964
      return;
    }
    DCHECK_EQ(net::OK, result);
-@@ -578,17 +795,19 @@ void ProxyingURLLoaderFactory::InProgressRequest::ContinueToSendHeaders(
+@@ -578,17 +807,19 @@ void ProxyingURLLoaderFactory::InProgressRequest::ContinueToSendHeaders(
      std::move(on_before_send_headers_callback_)
          .Run(error_code, request_.headers, std::nullopt);
    } else if (pending_follow_redirect_params_) {
@@ -888,7 +906,7 @@ index ce5d9b9f9f43dcc3ed478d9cbf891dbf16e3a072..bc76dd2d6ff93f6b713cc1a4f15b6964
        }
      }
  
-@@ -613,6 +832,13 @@ void ProxyingURLLoaderFactory::InProgressRequest::ContinueToSendHeaders(
+@@ -613,6 +844,13 @@ void ProxyingURLLoaderFactory::InProgressRequest::ContinueToSendHeaders(
    // Note: In Electron onSendHeaders is called for all protocols.
    factory_->web_request_->OnSendHeaders(&info_.value(), request_,
                                          request_.headers);
@@ -902,7 +920,7 @@ index ce5d9b9f9f43dcc3ed478d9cbf891dbf16e3a072..bc76dd2d6ff93f6b713cc1a4f15b6964
  
    if (!current_request_uses_header_client_)
      ContinueToStartRequest(net::OK);
-@@ -710,6 +936,13 @@ void ProxyingURLLoaderFactory::InProgressRequest::ContinueToResponseStarted(
+@@ -710,6 +948,13 @@ void ProxyingURLLoaderFactory::InProgressRequest::ContinueToResponseStarted(
    proxied_client_receiver_.Resume();
  
    factory_->web_request_->OnResponseStarted(&info_.value(), request_);
@@ -916,7 +934,7 @@ index ce5d9b9f9f43dcc3ed478d9cbf891dbf16e3a072..bc76dd2d6ff93f6b713cc1a4f15b6964
    auto response = current_response_.Clone();
    response->cache_storage_side_data_writer =
        std::move(current_response_->cache_storage_side_data_writer);
-@@ -740,6 +973,13 @@ void ProxyingURLLoaderFactory::InProgressRequest::ContinueToBeforeRedirect(
+@@ -740,6 +985,13 @@ void ProxyingURLLoaderFactory::InProgressRequest::ContinueToBeforeRedirect(
  
    factory_->web_request_->OnBeforeRedirect(&info_.value(), request_,
                                             redirect_info.new_url);
@@ -930,7 +948,7 @@ index ce5d9b9f9f43dcc3ed478d9cbf891dbf16e3a072..bc76dd2d6ff93f6b713cc1a4f15b6964
    target_client_->OnReceiveRedirect(redirect_info, current_response_.Clone());
    bool should_clear_upload = false;
    net::RedirectUtil::UpdateHttpRequest(
-@@ -758,6 +998,49 @@ void ProxyingURLLoaderFactory::InProgressRequest::
+@@ -758,6 +1010,49 @@ void ProxyingURLLoaderFactory::InProgressRequest::
    redirect_url_ = GURL();
  
    info_->AddResponseInfoFromResourceResponse(*current_response_);
@@ -980,7 +998,7 @@ index ce5d9b9f9f43dcc3ed478d9cbf891dbf16e3a072..bc76dd2d6ff93f6b713cc1a4f15b6964
  
    auto callback_pair = base::SplitOnceCallback(std::move(continuation));
    DCHECK(info_.has_value());
-@@ -791,6 +1074,13 @@ void ProxyingURLLoaderFactory::InProgressRequest::OnRequestError(
+@@ -791,6 +1086,13 @@ void ProxyingURLLoaderFactory::InProgressRequest::OnRequestError(
      target_client_->OnComplete(status);
    factory_->web_request_->OnErrorOccurred(&info_.value(), request_,
                                            status.error_code);
@@ -994,7 +1012,7 @@ index ce5d9b9f9f43dcc3ed478d9cbf891dbf16e3a072..bc76dd2d6ff93f6b713cc1a4f15b6964
  
    // Deletes |this|.
    factory_->RemoveRequest(network_service_request_id_, request_id_);
-@@ -833,6 +1123,19 @@ ProxyingURLLoaderFactory::ProxyingURLLoaderFactory(
+@@ -833,6 +1135,19 @@ ProxyingURLLoaderFactory::ProxyingURLLoaderFactory(
        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
            switches::kIgnoreConnectionsLimit),
        ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
@@ -1014,7 +1032,7 @@ index ce5d9b9f9f43dcc3ed478d9cbf891dbf16e3a072..bc76dd2d6ff93f6b713cc1a4f15b6964
  }
  
  bool ProxyingURLLoaderFactory::ShouldIgnoreConnectionsLimit(
-@@ -889,7 +1192,11 @@ void ProxyingURLLoaderFactory::CreateLoaderAndStart(
+@@ -889,7 +1204,11 @@ void ProxyingURLLoaderFactory::CreateLoaderAndStart(
    const auto route =
        browser_context_ ? browser_context_->intercept_state()->RouteFor(request)
                         : InterceptState::Route::kProxy;
@@ -1027,7 +1045,7 @@ index ce5d9b9f9f43dcc3ed478d9cbf891dbf16e3a072..bc76dd2d6ff93f6b713cc1a4f15b6964
      auto& target_factory = override_target_factory.is_bound()
                                 ? override_target_factory
                                 : target_factory_;
-@@ -921,6 +1228,23 @@ void ProxyingURLLoaderFactory::CreateLoaderAndStart(
+@@ -921,6 +1240,23 @@ void ProxyingURLLoaderFactory::CreateLoaderAndStart(
    if (request_id)
      network_request_id_to_web_request_id_.emplace(request_id, web_request_id);
  
@@ -1051,7 +1069,7 @@ index ce5d9b9f9f43dcc3ed478d9cbf891dbf16e3a072..bc76dd2d6ff93f6b713cc1a4f15b6964
    auto result = requests_.emplace(
        web_request_id,
        std::make_unique<InProgressRequest>(
-@@ -974,7 +1298,36 @@ void ProxyingURLLoaderFactory::OnLoaderForCorsPreflightCreated(
+@@ -974,7 +1310,36 @@ void ProxyingURLLoaderFactory::OnLoaderForCorsPreflightCreated(
    result.first->second->Restart();
  }
  
@@ -1089,7 +1107,7 @@ index ce5d9b9f9f43dcc3ed478d9cbf891dbf16e3a072..bc76dd2d6ff93f6b713cc1a4f15b6964
  
  void ProxyingURLLoaderFactory::OnTargetFactoryError() {
    target_factory_.reset();
-@@ -992,6 +1345,22 @@ void ProxyingURLLoaderFactory::OnProxyBindingError() {
+@@ -992,6 +1357,22 @@ void ProxyingURLLoaderFactory::OnProxyBindingError() {
  
  void ProxyingURLLoaderFactory::RemoveRequest(int32_t network_service_request_id,
                                               uint64_t request_id) {

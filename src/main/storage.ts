@@ -7,18 +7,20 @@ import { sanitizeTabHistory } from '../shared/tab-history'
 import { sanitizeCustomSearchEngines } from '../shared/custom-search-engines'
 import { performance } from 'node:perf_hooks'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
-import { DEFAULT_DATA, SEARCH_ENGINES, STORAGE_SCHEMA_VERSION } from '../shared/constants'
+import { DEFAULT_DATA, FAKE_HISTORY_SEEDS, SEARCH_ENGINES, STORAGE_SCHEMA_VERSION } from '../shared/constants'
+import { DEFAULT_COVER_HISTORY, MAX_STORED_HISTORY, historyEntryIsPaused, isTemporaryWorkspace, limitRecordedHistory, normalizeWorkspaceHistoryPolicy, pausedHistoryWorkspaceIds, type WorkspaceHistoryPolicy } from '../shared/history-policy'
 import { ONBOARDING_STATE_REVISION, profileShowsEstablishedUse } from '../shared/onboarding'
 import { migrateLegacyInternalTab, migrateLegacySessionSnapshot, stripRetiredReaderState } from '../shared/legacy-internal-url-migration'
 import { resolveLayoutMode } from '../shared/layout-mode'
 import { mergePersistedDataForMigration } from '../shared/storage-schema-migration'
 import { preserveExistingProfileFeatureDefaults } from '../shared/existing-profile-defaults'
 import { sanitizeStoredExtensionMenuSize } from '../shared/extension-menu-sizing'
-import type { BrowserSettings, DownloadItem, PersistedData, SitePermissionOverride, StorageBackupInfo, StorageRecoveryState } from '../shared/types'
+import type { BrowserSettings, DownloadItem, HistoryEntry, PersistedData, SitePermissionOverride, StorageBackupInfo, StorageRecoveryState } from '../shared/types'
 import type { BrowserImportCommitReceipt, BrowserImportExtensionReceipt } from '../shared/browser-import'
 import { dataFilePath, vastDataPath } from './data-path'
 import { recordStorageWrite } from './performance-probe'
 import { SerializedTaskQueue } from './serialized-task-queue'
+import { hasProfileBrowsingData, LEGACY_CLEAR_ON_EXIT_KINDS, normalizeBrowsingDataKinds, pruneBrowsingData, type BrowsingDataKind, type BrowsingDataLists } from '../shared/browsing-data'
 import { isTransientStorageReadError, readTextWithRetry } from './storage-read-retry'
 
 const storageFileName = 'vast-data.json'
@@ -34,7 +36,7 @@ const arrayLimits = {
   recentlyClosedTabs: 80,
   bookmarks: 5000,
   bookmarkFolders: 1000,
-  history: 1200,
+  history: MAX_STORED_HISTORY,
   downloads: 250,
   notes: 1000,
   readingList: 1200,
@@ -433,12 +435,23 @@ function sanitizeBrowserSettings(value: unknown): BrowserSettings {
   const next = sanitizeSettingsNode(value, DEFAULT_DATA.settings) as BrowserSettings
   const source = isRecord(value) ? value : {}
   const security = isRecord(source.security) ? source.security : {}
+  const downloads = isRecord(source.downloads) ? source.downloads : {}
+  // Saved profiles with no download preference used Electron's save dialog.
+  if (typeof downloads.askWhereToSave !== 'boolean') next.downloads.askWhereToSave = true
+  if (!isAbsolute(next.downloads.directory) || next.downloads.directory.includes('\0')) next.downloads.directory = ''
   next.security.sitePermissions = sanitizeSitePermissions(security.sitePermissions)
   next.customSearchEngines = sanitizeCustomSearchEngines(source.customSearchEngines, new Set(SEARCH_ENGINES.map((engine) => engine.shortcut)))
   next.advanced.ramLimitMb = sanitizeRamLimitMb(next.advanced.ramLimitMb)
   next.layoutMode = resolveLayoutMode(next.layoutMode, next.advanced.experimentalFeatures)
   next.sidePanel.width = Math.min(520, Math.max(304, Math.round(next.sidePanel.width)))
   next.extensionMenu = sanitizeStoredExtensionMenuSize(next.extensionMenu)
+  // 1.1.x only had "Clear cookies/site data on exit"; it removed cookies, site
+  // storage and the cache. Keep the old flag in step for downgrades.
+  const privacy = isRecord(source.privacy) ? source.privacy : {}
+  next.privacy.clearOnExit = Array.isArray(privacy.clearOnExit)
+    ? normalizeBrowsingDataKinds(privacy.clearOnExit, { onExit: true })
+    : privacy.clearCookiesOnExit === true ? [...LEGACY_CLEAR_ON_EXIT_KINDS] : []
+  next.privacy.clearCookiesOnExit = next.privacy.clearOnExit.includes('cookies')
   return next
 }
 
@@ -545,7 +558,11 @@ function settingsForMigration(data: PersistedData): BrowserSettings {
 
 export function migrateData(data: PersistedData, previous?: PersistedData): PersistedData {
   const fallback = previous ? DEFAULT_DATA : cloneDefaultData()
-  const sanitizedSettings = previous?.settings === data.settings ? previous.settings : settingsForMigration(data)
+  let sanitizedSettings = previous?.settings === data.settings ? previous.settings : settingsForMigration(data)
+  const legacyCoverEnabled = sanitizedSettings.privacy.fakeHistoryEnabled
+  if (legacyCoverEnabled) {
+    sanitizedSettings = { ...sanitizedSettings, privacy: { ...sanitizedSettings.privacy, fakeHistoryEnabled: false } }
+  }
   // Profiles stored before onboarding existed have no record and count as
   // completed; fresh profiles keep DEFAULT_DATA's `completed: false`. Records
   // written by older builds (no revision) that are still incomplete on an
@@ -589,15 +606,20 @@ export function migrateData(data: PersistedData, previous?: PersistedData): Pers
   }
 
   merged.workspaces = boundedArray(merged.workspaces, fallback.workspaces, 'workspaces', 24 * 1024, entityGuards.workspace, previous?.workspaces)
-    .map((workspace) => workspace.identity ? workspace : ({
-      ...workspace,
-      identity: {
+    .map((workspace) => {
+      const identity = workspace.identity ?? {
         sessionMode: workspace.isPrivate ? 'ephemeral' : 'isolated',
         proxyMode: 'system',
         proxyServer: '',
         proxyBypassRules: '<local>'
+      } as const
+      let historyPolicy = normalizeWorkspaceHistoryPolicy(workspace.historyPolicy)
+      if (!historyPolicy && legacyCoverEnabled && !sanitizedSettings.privacy.disableHistory && !isTemporaryWorkspace(workspace)) {
+        historyPolicy = { mode: 'cover', cover: { ...DEFAULT_COVER_HISTORY, generation: { seed: randomUUID(), anchorAt: Date.now() } } }
       }
-    }))
+      return sameProfileValue(historyPolicy, workspace.historyPolicy) && identity === workspace.identity
+        ? workspace : { ...workspace, identity, historyPolicy }
+    })
   if (merged.workspaces.length === 0) merged.workspaces = fallback.workspaces
   const workspaceIds = new Set(merged.workspaces.map((item) => item.id))
   merged.tabGroups = boundedArray(merged.tabGroups, fallback.tabGroups, 'tabGroups', 16 * 1024, entityGuards.tabGroup, previous?.tabGroups)
@@ -612,6 +634,11 @@ export function migrateData(data: PersistedData, previous?: PersistedData): Pers
   merged.bookmarks = boundedArray(merged.bookmarks, fallback.bookmarks, 'bookmarks', 16 * 1024, entityGuards.bookmark, previous?.bookmarks)
   merged.bookmarkFolders = boundedArray(merged.bookmarkFolders, fallback.bookmarkFolders, 'bookmarkFolders', 8 * 1024, entityGuards.bookmarkFolder, previous?.bookmarkFolders)
   merged.history = boundedArray(merged.history, fallback.history, 'history', 16 * 1024, entityGuards.history, previous?.history)
+  if (!previous || previous.history !== merged.history) {
+    // Older versions left their decoys behind even after the setting was disabled.
+    // Require the old generator's URL, title, icon and id shape together.
+    merged.history = merged.history.filter((entry) => !isLegacyCoverVisit(entry))
+  }
   merged.downloads = boundedArray(merged.downloads, fallback.downloads, 'downloads', 16 * 1024, entityGuards.download, previous?.downloads)
   merged.notes = boundedArray(merged.notes, fallback.notes, 'notes', 256 * 1024, entityGuards.note, previous?.notes)
   merged.readingList = boundedArray(merged.readingList, fallback.readingList, 'readingList', 24 * 1024, entityGuards.readingList, previous?.readingList)
@@ -665,6 +692,13 @@ export function migrateData(data: PersistedData, previous?: PersistedData): Pers
   }
   delete merged.startupRecovery
   return merged
+}
+
+const legacyCoverPages = new Map(FAKE_HISTORY_SEEDS.map(({ url, title }) => [url, title]))
+
+function isLegacyCoverVisit(entry: HistoryEntry): boolean {
+  return /^history-[a-z0-9]+-[a-z0-9]{0,8}$/.test(entry.id) && legacyCoverPages.get(entry.url) === entry.title &&
+    entry.favicon === `https://www.google.com/s2/favicons?domain_url=${encodeURIComponent(entry.url)}&sz=32`
 }
 
 export function normalizePersistedData(value: unknown, previous?: PersistedData): PersistedData {
@@ -864,22 +898,79 @@ export async function saveRendererData(data: PersistedData, prepare?: (current: 
       downloads: current.downloads,
       settings: { ...data.settings, security: { ...data.settings.security, sitePermissions: current.settings.security.sitePermissions } }
     }
-    await writeData(prepare?.(current, merged) ?? merged)
+    const guarded = preserveWorkspaceHistory(current, merged)
+    await writeData(prepare?.(current, guarded) ?? guarded)
     return cachedData!
   })
 }
 
 export async function commitRendererProfileMutation(
   change: unknown,
-  prepare?: (current: PersistedData, incoming: PersistedData) => PersistedData
+  prepare?: (current: PersistedData, incoming: PersistedData) => PersistedData,
+  onHistoryCorrection?: (history: HistoryEntry[]) => void
 ): Promise<PersistedData> {
   await loadData()
   return durableSaveQueue.run(async () => {
     const current = cachedData!
     const merged = applyRendererProfileMutation(current, change)
-    await writeData(prepare?.(current, merged) ?? merged)
+    const guarded = preserveWorkspaceHistory(current, merged)
+    await writeData(prepare?.(current, guarded) ?? guarded)
+    if (guarded.history !== merged.history && !sameProfileValue(merged.history, cachedData!.history)) {
+      onHistoryCorrection?.(cachedData!.history)
+    }
     return cachedData!
   })
+}
+
+function preserveWorkspaceHistory(current: PersistedData, next: PersistedData): PersistedData {
+  let workspaces = next.workspaces
+  if (current.workspaces !== workspaces && Array.isArray(workspaces)) {
+    const policies = new Map(current.workspaces.map(({ id, historyPolicy }) => [id, historyPolicy]))
+    workspaces = workspaces.map((workspace) => {
+      if (!isRecord(workspace)) return workspace
+      const historyPolicy = policies.get(workspace.id)
+      return sameProfileValue(historyPolicy, workspace.historyPolicy) ? workspace : { ...workspace, historyPolicy }
+    })
+  }
+  if (current.history === next.history || !Array.isArray(next.history) || !Array.isArray(workspaces)) {
+    return { ...next, workspaces }
+  }
+  const disableHistory = current.settings.privacy.disableHistory
+  const paused = pausedHistoryWorkspaceIds(workspaces.filter(isRecord), disableHistory)
+  for (const id of pausedHistoryWorkspaceIds(current.workspaces, disableHistory)) paused.add(id)
+  if (!paused.size) return { ...next, workspaces }
+  const previous = new Map(current.history.map((entry) => [entry.id, entry]))
+  const rejected = new Set<HistoryEntry>()
+  for (const entry of next.history) {
+    if (!isRecord(entry)) continue
+    const stored = previous.get(entry.id)
+    if ((historyEntryIsPaused(entry, paused) || (stored && historyEntryIsPaused(stored, paused))) && !sameProfileValue(stored, entry)) {
+      rejected.add(entry)
+    }
+  }
+  if (!rejected.size) return { ...next, workspaces }
+  // A stale visit may have displaced a row at the renderer's history limit.
+  // Recover those removals along with any rows edited by the rejected visit.
+  const accepted = next.history.filter((entry) => !rejected.has(entry))
+  const ids = new Set(accepted.map((entry) => entry?.id))
+  const history = [...accepted, ...current.history.filter(({ id }) => !ids.has(id))]
+  history.sort((a, b) => (b?.lastVisitedAt ?? 0) - (a?.lastVisitedAt ?? 0))
+  return { ...next, workspaces, history: limitRecordedHistory(history, paused) }
+}
+
+export async function setWorkspaceHistoryPolicy(workspaceId: string, value: unknown, generation?: number): Promise<WorkspaceHistoryPolicy> {
+  const policy = normalizeWorkspaceHistoryPolicy(value)
+  if (!safeId(workspaceId) || !policy) throw new Error('Invalid workspace history setting.')
+  await mutateProfileData((current) => {
+    if (generation !== undefined && generation !== importGeneration(current)) {
+      throw new Error('This profile changed before the workspace history setting was saved.')
+    }
+    const workspace = current.workspaces.find(({ id }) => id === workspaceId)
+    if (!workspace || isTemporaryWorkspace(workspace)) throw new Error('This workspace cannot change its history setting.')
+    if (sameProfileValue(workspace.historyPolicy, policy)) return current
+    return { ...current, workspaces: current.workspaces.map((item) => item === workspace ? { ...item, historyPolicy: policy } : item) }
+  })
+  return policy
 }
 
 /**
@@ -1024,27 +1115,39 @@ export async function recordImportExtensionResult(operationId: string, result: B
  * Files that cannot be parsed are left untouched and reported.
  */
 export async function scrubHistoryFromStorageBackups(): Promise<{ scrubbed: number; skipped: number }> {
-  await loadData()
-  return durableSaveQueue.run(scrubStoredHistory)
+  return scrubBrowsingDataFromStorageBackups(['history'], 0)
 }
 
-async function scrubStoredHistory(): Promise<{ scrubbed: number; skipped: number }> {
+/**
+ * Applies a Delete browsing data request to every storage backup and to the
+ * JSON compatibility snapshot, after the live profile has been saved without
+ * that data. SQLite runs with secure_delete and is checkpointed first, so
+ * removed rows do not linger in the WAL either.
+ */
+export async function scrubBrowsingDataFromStorageBackups(kinds: readonly BrowsingDataKind[], since: number): Promise<{ scrubbed: number; skipped: number }> {
+  await loadData()
+  return durableSaveQueue.run(() => scrubStoredBrowsingData(kinds, since))
+}
+
+async function scrubStoredBrowsingData(kinds: readonly BrowsingDataKind[], since: number): Promise<{ scrubbed: number; skipped: number }> {
   await backend().checkpoint()
   await writeNativeSnapshot(storagePath())
   lastCompatibilityRevision = nativeRevision
   let scrubbed = 0
   let skipped = 0
+  if (!hasProfileBrowsingData(kinds)) return { scrubbed, skipped }
   for (const backup of await listStorageBackups()) {
     try {
       const raw = await readFile(backup.path, 'utf8')
       const parsed = parseProfileJson(raw)
-      if (!isRecord(parsed) || !Array.isArray(parsed.history)) {
+      if (!isRecord(parsed)) {
         skipped += 1
         continue
       }
-      if (parsed.history.length === 0) continue
+      const { data, removed } = pruneBrowsingData(parsed as Partial<BrowsingDataLists>, kinds, since)
+      if (removed === 0) continue
       const tmp = `${backup.path}.${process.pid}.${Date.now()}.tmp`
-      await writeFile(tmp, `${JSON.stringify({ ...parsed, history: [] })}
+      await writeFile(tmp, `${JSON.stringify(data)}
 `, { encoding: 'utf8', flush: true })
       await rename(tmp, backup.path)
       scrubbed += 1
@@ -1059,7 +1162,17 @@ export async function clearHistory(): Promise<{ scrubbed: number; skipped: numbe
   await loadData()
   return durableSaveQueue.run(async () => {
     await writeData({ ...cachedData!, history: [] })
-    return scrubStoredHistory()
+    return scrubStoredBrowsingData(['history'], 0)
+  })
+}
+
+/** Clear on exit: prunes the live profile itself, then its backups. */
+export async function deleteStoredBrowsingData(kinds: readonly BrowsingDataKind[], since: number): Promise<{ removed: number; scrubbed: number; skipped: number }> {
+  await loadData()
+  return durableSaveQueue.run(async () => {
+    const { data, removed } = pruneBrowsingData(cachedData!, kinds, since)
+    if (removed > 0) await writeData(data)
+    return { removed, ...(await scrubStoredBrowsingData(kinds, since)) }
   })
 }
 

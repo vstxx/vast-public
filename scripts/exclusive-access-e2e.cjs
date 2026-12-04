@@ -118,12 +118,13 @@ async function main() {
     await clickInto(guest)
     assert.equal(await guest.evaluate('document.hasFocus()'), true, 'the tab has focus after a click')
 
-    // 1. Mouse pointer lock, setting Ask: prompt, Allow once, bubble, Esc.
+    // 1. Mouse pointer lock, setting Ask: prompt, Allow, bubble, Esc. Lock
+    //    prompts offer Allow and Block, and both are saved for the site.
     assert.equal(await guest.evaluate(`navigator.permissions.query({ name: 'pointer-lock' }).then((status) => status.state)`), 'prompt', 'an undecided lock reads as prompt, as in Chrome')
     await guest.evaluate(`window.pending = settle(document.body.requestPointerLock()); true`)
     await waitFor(renderer, `${promptText}.includes('hide and lock your mouse pointer')`, 10000)
     await screenshot('pointer-lock-prompt.png')
-    await answerPrompt('Allow once')
+    await answerPrompt('Allow')
     assert.equal(await guest.evaluate('window.pending'), 'resolved')
     await waitFor(guest, 'Boolean(document.pointerLockElement)', 5000)
     await waitFor(renderer, `document.querySelector('[data-testid="exclusive-access-bubble"][data-kind="pointer-lock"]')`, 5000)
@@ -131,13 +132,14 @@ async function main() {
     await screenshot('pointer-lock-bubble.png')
     await key(guest, 'Escape', 'Escape', 27)
     await waitFor(guest, '!document.pointerLockElement', 5000)
-    console.log('PASS mouse lock: Ask prompt, Allow once, "Press Esc to show your cursor", Esc releases it.')
+    console.log('PASS mouse lock: Ask prompt, Allow, "Press Esc to show your cursor", Esc releases it.')
     await waitFor(renderer, `!document.querySelector('[role="dialog"]')`, 3000)
     await wait(1200)
-    assert.equal(await guest.evaluate(`settle(document.body.requestPointerLock())`), 'resolved', 'Allow once lasts for the visit')
-    assert.equal(await renderer.evaluate(`Boolean(document.querySelector('[role="dialog"]'))`), false, 'no second prompt during the visit')
+    assert.equal(await guest.evaluate(`settle(document.body.requestPointerLock())`), 'resolved', 'Allow is remembered for the site')
+    assert.equal(await renderer.evaluate(`Boolean(document.querySelector('[role="dialog"]'))`), false, 'an allowed site is not asked again')
+    assert.equal(await guest.evaluate(`navigator.permissions.query({ name: 'pointer-lock' }).then((status) => status.state)`), 'granted')
     await guest.evaluate('document.exitPointerLock(); true')
-    console.log('PASS mouse lock: no second prompt during the same visit.')
+    console.log('PASS mouse lock: Allow is remembered for the site and reads as granted.')
 
     // 2. Block on another origin: rejected now, and later without a prompt.
     await renderer.evaluate(`document.querySelector('[data-tab-motion-id="second"]').click()`)
@@ -193,7 +195,7 @@ async function main() {
     await guest.evaluate(`window.screens = window.getScreenDetails().then((details) => 'screens:' + details.screens.length, (error) => 'rejected:' + error.name); true`)
     await waitFor(renderer, `${promptText}.includes('manage windows on all your displays')`, 10000)
     // The full-screen <webview> is in the top layer; the prompt must be above
-    // it, and usable: a real click on Allow once answers it. Hit-test once the
+    // it, and usable: a real click on Allow answers it. Hit-test once the
     // dialog's entrance motion (no pointer events) ends.
     await wait(600)
     const promptOnTop = await renderer.evaluate(`(() => {
@@ -203,10 +205,10 @@ async function main() {
     })()`)
     assert.equal(promptOnTop, true, 'the prompt is visible above the full-screen tab')
     await screenshot('window-management-prompt-fullscreen.png')
-    const allowPoint = await renderer.evaluate(`(() => { const button = [...document.querySelectorAll('[role="dialog"] button')].find((item) => item.textContent.trim() === 'Allow once'); const box = button.getBoundingClientRect(); return { x: box.left + box.width / 2, y: box.top + box.height / 2 } })()`)
+    const allowPoint = await renderer.evaluate(`(() => { const button = [...document.querySelectorAll('[role="dialog"] button')].find((item) => item.textContent.trim() === 'Allow'); const box = button.getBoundingClientRect(); return { x: box.left + box.width / 2, y: box.top + box.height / 2 } })()`)
     for (const type of ['mousePressed', 'mouseReleased']) await renderer.send('Input.dispatchMouseEvent', { type, x: allowPoint.x, y: allowPoint.y, button: 'left', clickCount: 1 })
     assert.match(await guest.evaluate('window.screens'), /^screens:[1-9]/)
-    console.log('PASS window management: prompt over full screen, Allow once, getScreenDetails() works.')
+    console.log('PASS window management: prompt over full screen, Allow, getScreenDetails() works.')
     await guest.evaluate(`navigator.keyboard.unlock(); document.exitFullscreen().then(() => true, () => true)`)
     await waitFor(renderer, `!document.querySelector('.app-shell.is-html-fullscreen')`, 5000)
 

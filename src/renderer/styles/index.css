@@ -115,6 +115,58 @@
   font-display: swap;
 }
 
+/* Shift the Inter baseline down by 0.08em while preserving the line box.
+   The same faces keep button labels and icons independently centered. */
+@font-face {
+  font-family: 'Inter Button';
+  src: url('../../../assets/fonts/InterDisplay-Thin.woff2') format('woff2');
+  font-weight: 100;
+  font-style: normal;
+  font-display: swap;
+  ascent-override: 104.875%;
+  descent-override: 16.125%;
+}
+
+@font-face {
+  font-family: 'Inter Button';
+  src: url('../../../assets/fonts/InterDisplay-Light.woff2') format('woff2');
+  font-weight: 300;
+  font-style: normal;
+  font-display: swap;
+  ascent-override: 104.875%;
+  descent-override: 16.125%;
+}
+
+@font-face {
+  font-family: 'Inter Button';
+  src: url('../../../assets/fonts/InterDisplay-Regular.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  ascent-override: 104.875%;
+  descent-override: 16.125%;
+}
+
+@font-face {
+  font-family: 'Inter Button';
+  src: url('../../../assets/fonts/InterDisplay-Medium.woff2') format('woff2');
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+  ascent-override: 104.875%;
+  descent-override: 16.125%;
+}
+
+@font-face {
+  font-family: 'Inter Button';
+  src: url('../../../assets/fonts/InterDisplay-SemiBold.woff2') format('woff2');
+  font-weight: 600 700;
+  font-style: normal;
+  font-display: swap;
+  ascent-override: 104.875%;
+  descent-override: 16.125%;
+}
+
 :root {
   color-scheme: dark;
   --vast-font: 'Inter', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
@@ -164,8 +216,6 @@
   --vast-text: var(--vast-color-text-primary);
   --vast-muted: var(--vast-color-text-secondary);
   --vast-select-inner-radius: var(--vast-radius-control);
-  --vast-select-menu-padding: 0.35rem;
-  --vast-select-outer-radius: calc(var(--vast-select-inner-radius) + var(--vast-select-menu-padding) + 1px);
   --vast-blur: 32px;
   --vast-saturation: 1.12;
   --vast-panel-mix: 91%;
@@ -487,6 +537,7 @@ button:disabled {
   border-radius: var(--vast-radius-button);
   background: rgba(17, 17, 17, 0.68);
   color: rgba(246, 244, 249, 0.9);
+  font-family: 'Inter Button', var(--vast-font);
   font-size: 0.8125rem;
   font-weight: 600;
   letter-spacing: -0.005em;
@@ -1846,6 +1897,11 @@ button:disabled {
 
 .settings-section {
   margin-bottom: 2.25rem;
+  /* Settings opens on one section; the others skip style, layout and paint
+     until they scroll near the viewport. "auto" remembers each section's
+     real height once seen, so the scroll position stays put. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 1200px;
 }
 
 .settings-modal-shell {
@@ -2329,6 +2385,44 @@ button:disabled {
   letter-spacing: -0.01em;
 }
 
+/* A card title with a "Show" link beside it; the list opens below. */
+.settings-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.settings-card-head .settings-card-title {
+  margin: 0;
+}
+
+.settings-card .settings-disclosure-list {
+  margin-top: 0.75rem;
+}
+
+/* Delete browsing data: the note explains the range, the button acts on it. */
+.browsing-data-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.9rem;
+  margin-top: 0.75rem;
+}
+
+.browsing-data-note {
+  min-width: 0;
+  margin: 0;
+  color: var(--vast-muted);
+  font-size: 0.72rem;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.browsing-data-actions > button {
+  flex: none;
+}
+
 .settings-rows {
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--vast-border) 48%, transparent);
@@ -2398,6 +2492,68 @@ button:disabled {
 
 .settings-row-stacked .settings-row-control > * {
   width: 100%;
+}
+
+/* Collapsible lists (saved sign-ins, per-site permissions). The grid row
+   animates from 0fr to 1fr, so the browser sizes the list itself: no height
+   is measured or set from script. Hidden content leaves paint and focus once
+   the close finishes. */
+.settings-disclosure {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--vast-motion-gentle);
+}
+
+.settings-disclosure[data-open='true'] {
+  grid-template-rows: 1fr;
+}
+
+.settings-disclosure-inner {
+  min-height: 0;
+  overflow: hidden;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity var(--vast-motion-snap), visibility 0s linear 280ms;
+}
+
+.settings-disclosure[data-open='true'] > .settings-disclosure-inner {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity var(--vast-motion-swift), visibility 0s;
+}
+
+/* Divider rows continue through a list that sits between settings rows. */
+.settings-rows > .settings-disclosure > .settings-disclosure-inner > .settings-row:first-child,
+.settings-rows > .settings-disclosure + .settings-row {
+  border-top: 1px solid color-mix(in srgb, var(--vast-border) 42%, transparent);
+}
+
+.settings-disclosure-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.15rem 0.1rem;
+  border-radius: var(--vast-radius-checkbox);
+  color: var(--vast-muted);
+  font-size: 0.75rem;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: color var(--vast-motion-snap);
+}
+
+.settings-disclosure-toggle:hover,
+.settings-disclosure-toggle:focus-visible {
+  color: var(--vast-text);
+}
+
+.settings-disclosure-chevron {
+  width: 0.85rem;
+  height: 0.85rem;
+  transition: transform var(--vast-motion-swift);
+}
+
+.settings-disclosure-toggle[aria-expanded='true'] .settings-disclosure-chevron {
+  transform: rotate(180deg);
 }
 
 .settings-switch {
@@ -2507,7 +2663,7 @@ button:disabled {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.025);
 }
 
-.settings-row .vast-select-button:hover:not(:disabled) {
+.settings-row .vast-select-button:hover:not(:disabled, [data-select-placement]) {
   border-color: var(--vast-color-border-strong);
 }
 
@@ -3059,6 +3215,11 @@ button:disabled {
   transition-property: none;
 }
 
+.vast-select-button,
+.vast-select-menu {
+  --vast-select-open-border: color-mix(in srgb, var(--vast-accent) 38%, var(--vast-border));
+}
+
 .vast-select-button {
   display: flex;
   min-height: 2.125rem;
@@ -3087,7 +3248,7 @@ button:disabled {
 
 .vast-select-button:hover:not(:disabled),
 .vast-select-button[aria-expanded='true'] {
-  border-color: color-mix(in srgb, var(--vast-accent) 38%, var(--vast-border));
+  border-color: var(--vast-select-open-border);
   background: color-mix(in srgb, var(--vast-surface) 82%, var(--vast-bg));
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.06),
@@ -3107,54 +3268,55 @@ button:disabled {
   opacity: 0.45;
 }
 
+.vast-select-button[data-select-placement] {
+  border-color: var(--vast-select-open-border);
+  box-shadow: none;
+}
+
 .vast-select-menu {
   position: fixed;
   z-index: 1200;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
-  border-radius: var(--vast-select-outer-radius);
-  border: 1px solid color-mix(in srgb, var(--vast-border) 42%, transparent);
+  /* Keep the scrollport full-width even when the list overflows. */
+  scrollbar-width: none;
+  border-radius: var(--vast-select-inner-radius);
   background: var(--vast-surface-elevated);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.055),
-    0 20px 52px rgba(0, 0, 0, 0.42),
-    0 0 0 1px rgba(255, 255, 255, 0.018);
-  padding: var(--vast-select-menu-padding);
-  outline: none;
-  /* Entrance and exit are Web Animations (lib/motion.ts), placement-aware. */
+  /* Paint the outline over the rows so they share the trigger's full width. */
+  outline: 1px solid var(--vast-select-open-border);
+  outline-offset: -1px;
+}
+
+.vast-select-button[data-select-placement='bottom'],
+.vast-select-menu[data-placement='top'] {
+  border-radius: var(--vast-select-inner-radius) var(--vast-select-inner-radius) 0 0;
+}
+
+.vast-select-button[data-select-placement='top'],
+.vast-select-menu[data-placement='bottom'] {
+  border-radius: 0 0 var(--vast-select-inner-radius) var(--vast-select-inner-radius);
 }
 
 .vast-select-option {
   display: flex;
-  min-height: 2.45rem;
+  height: var(--vast-select-row-height);
   width: 100%;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
-  border: 1px solid transparent;
-  border-radius: var(--vast-select-inner-radius);
-  padding: 0.55rem calc(0.8rem - var(--vast-select-menu-padding));
-  color: var(--vast-muted);
-  font-size: 0.875rem;
-  font-weight: 530;
-  line-height: 1.25rem;
+  gap: var(--vast-select-row-gap);
+  border: 0;
+  padding: 0 calc(var(--vast-select-row-padding) + 1px);
+  color: var(--vast-text);
+  font: inherit;
   text-align: left;
   outline: none;
-  transition: background 100ms ease, border-color 100ms ease, color 100ms ease;
+  transition: background 100ms ease;
 }
 
 .vast-select-option:hover:not(:disabled),
-.vast-select-option.is-highlighted {
-  border-color: color-mix(in srgb, var(--vast-border) 30%, transparent);
-  background: color-mix(in srgb, var(--vast-surface) 72%, transparent);
-  color: var(--vast-text);
-}
-
-.vast-select-option.is-active {
-  border-color: color-mix(in srgb, var(--vast-accent) 24%, transparent);
-  background: color-mix(in srgb, var(--vast-accent) 12%, var(--vast-surface));
-  color: var(--vast-text);
+.vast-select-menu:focus-visible .vast-select-option.is-highlighted {
+  background: color-mix(in srgb, var(--vast-text) 8%, transparent);
 }
 
 .vast-select-option:disabled {
@@ -3182,12 +3344,11 @@ button:disabled {
 
 .vast-select-description {
   display: block;
-  margin-top: 0.1rem;
   overflow: hidden;
   color: var(--vast-soft);
-  font-size: 0.75rem;
+  font-size: 0.9em;
   font-weight: 450;
-  line-height: 1rem;
+  line-height: 1;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -3197,7 +3358,11 @@ button:disabled {
   width: 1.25rem;
   flex: 0 0 auto;
   place-items: center;
-  color: var(--vast-accent);
+  color: var(--vast-muted);
+}
+
+.vast-select-check:empty {
+  display: none;
 }
 
 .vast-select-trailing-icon {
@@ -3600,19 +3765,6 @@ button:disabled {
     0 0 24px color-mix(in srgb, var(--vast-accent) 12%, transparent);
 }
 
-.settings-default-browser-panel {
-  margin-top: 1rem;
-  padding: 0.35rem 0 0.1rem;
-}
-
-.settings-default-browser-note {
-  margin-top: 0.6rem;
-  color: var(--vast-soft);
-  font-size: var(--vast-font-size-caption);
-  line-height: 1.45;
-  text-align: center;
-}
-
 .no-motion *,
 .no-motion *::before,
 .no-motion *::after,
@@ -3887,23 +4039,8 @@ html[data-vast-motion='off'] body *::after {
   box-shadow: none;
 }
 
-.light-theme .vast-select-menu {
-  border-color: var(--vast-color-border-default);
-  background: #ffffff;
-  box-shadow: 0 20px 48px rgba(15, 23, 42, 0.18);
-}
-
-.light-theme .vast-select-option:hover:not(:disabled),
-.light-theme .vast-select-option.is-highlighted {
-  background: #eef2f7;
-}
-
-.light-theme .vast-select-option.is-active {
-  background: color-mix(in srgb, var(--vast-accent) 11%, #ffffff);
-}
-
-.dim-theme .vast-select-menu {
-  background: #272727;
+.light-theme .settings-row .vast-select-button[data-select-placement] {
+  border-color: var(--vast-select-open-border);
 }
 
 .dim-theme .settings-modal-shell {
@@ -5124,127 +5261,7 @@ html [data-sidebar-content='compact'] .sidebar-tile.sidebar-tile.is-active {
   font-weight: 600;
 }
 
-/* Password manager: account dropdown under login fields. */
-.password-suggestions {
-  position: fixed;
-  z-index: 60;
-  border: 1px solid var(--vast-color-border-default);
-  background: var(--vast-dialog-surface, var(--vast-panel));
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.42);
-  color: var(--vast-text);
-}
-
-.password-suggestions__item {
-  display: flex;
-  align-items: center;
-  gap: 0.65rem;
-  width: 100%;
-  min-height: 2.75rem;
-  padding: 0.4rem 0.6rem;
-  border-radius: var(--vast-radius-control);
-  text-align: left;
-}
-
-.password-suggestions__item.is-highlighted,
-.password-suggestions__item:hover {
-  background: var(--vast-color-state-hover);
-}
-
-.password-suggestions__icon {
-  display: grid;
-  place-items: center;
-  width: 1.9rem;
-  height: 1.9rem;
-  flex: 0 0 auto;
-  border-radius: var(--vast-radius-checkbox);
-  background: color-mix(in srgb, var(--vast-text) 7%, transparent);
-  color: var(--vast-muted);
-}
-
-.password-suggestions__note {
-  padding: 0.35rem 0.6rem 0.4rem;
-  color: var(--vast-muted);
-  font-size: 0.75rem;
-}
-
-.password-suggestions__footer {
-  display: flex;
-  align-items: center;
-  gap: 0.45rem;
-  width: 100%;
-  margin-top: 0.2rem;
-  padding: 0.55rem 0.6rem;
-  border-top: 1px solid var(--vast-color-border-subtle);
-  color: var(--vast-muted);
-  font-size: 0.8rem;
-  text-align: left;
-}
-
-.password-suggestions__footer:hover {
-  color: var(--vast-text);
-}
-
-/* "Save password?" bubble under the key icon. */
-.password-bubble {
-  position: fixed;
-  z-index: 70;
-  width: min(22rem, calc(100vw - 1.5rem));
-  padding: 1rem;
-  border: 1px solid var(--vast-color-border-default);
-  border-radius: var(--vast-radius-panel);
-  background: var(--vast-dialog-surface, var(--vast-panel));
-  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.45);
-  color: var(--vast-text);
-}
-
-.password-bubble__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-}
-
-.password-bubble__title {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  font-size: 0.95rem;
-  font-weight: 600;
-}
-
-.password-bubble__close {
-  display: grid;
-  place-items: center;
-  width: 1.75rem;
-  height: 1.75rem;
-  border-radius: var(--vast-radius-checkbox);
-  color: var(--vast-muted);
-}
-
-.password-bubble__close:hover {
-  background: var(--vast-color-state-hover);
-  color: var(--vast-text);
-}
-
-.password-bubble__text {
-  margin-top: 0.35rem;
-  color: var(--vast-muted);
-  font-size: 0.8rem;
-  line-height: 1.45;
-}
-
-.password-bubble__field {
-  display: grid;
-  gap: 0.25rem;
-  margin-top: 0.75rem;
-  color: var(--vast-muted);
-  font-size: 0.72rem;
-  font-weight: 500;
-}
-
-.password-bubble__field input,
-.password-dialog__input,
-.passwords-input {
+.password-dialog__input {
   width: 100%;
   min-width: 0;
   height: 2.2rem;
@@ -5257,9 +5274,7 @@ html [data-sidebar-content='compact'] .sidebar-tile.sidebar-tile.is-active {
   outline: none;
 }
 
-.password-bubble__field input:focus,
-.password-dialog__input:focus,
-.passwords-input:focus {
+.password-dialog__input:focus {
   border-color: color-mix(in srgb, var(--vast-accent) 60%, transparent);
 }
 
@@ -5324,46 +5339,6 @@ html [data-sidebar-content='compact'] .sidebar-tile.sidebar-tile.is-active {
   color: rgb(253 164 175);
 }
 
-textarea.passwords-input {
-  height: auto;
-  padding: 0.5rem 0.7rem;
-}
-
-.password-bubble__password {
-  position: relative;
-  display: block;
-}
-
-.password-bubble__password input {
-  padding-right: 2.4rem;
-}
-
-.password-bubble__password button {
-  position: absolute;
-  top: 50%;
-  right: 0.45rem;
-  display: grid;
-  place-items: center;
-  width: 1.6rem;
-  height: 1.6rem;
-  transform: translateY(-50%);
-  border-radius: var(--vast-radius-checkbox);
-  color: var(--vast-muted);
-}
-
-.password-bubble__error {
-  margin-top: 0.6rem;
-  color: rgb(254 202 202);
-  font-size: 0.78rem;
-}
-
-.password-bubble__actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 0.5rem;
-  margin-top: 1rem;
-}
-
 .password-certificate {
   display: block;
   padding: 0.6rem 0.75rem;
@@ -5375,87 +5350,6 @@ textarea.passwords-input {
 .password-certificate.is-selected {
   border-color: color-mix(in srgb, var(--vast-accent) 55%, transparent);
   background: color-mix(in srgb, var(--vast-accent) 10%, transparent);
-}
-
-/* vast://passwords */
-.passwords-row {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  padding: 0.55rem 0.6rem;
-  border-radius: var(--vast-radius-control);
-}
-
-.passwords-row:hover {
-  background: var(--vast-color-state-hover);
-}
-
-.passwords-row--editing {
-  display: block;
-  background: color-mix(in srgb, var(--vast-text) 4%, transparent);
-}
-
-.passwords-label {
-  display: grid;
-  gap: 0.25rem;
-  color: var(--vast-muted);
-  font-size: 0.72rem;
-  font-weight: 500;
-}
-
-.passwords-tag {
-  flex: 0 0 auto;
-  padding: 0.05rem 0.45rem;
-  border: 1px solid var(--vast-color-border-subtle);
-  border-radius: var(--vast-radius-checkbox);
-  color: var(--vast-muted);
-  font-size: 0.68rem;
-}
-
-.passwords-tag--warn {
-  border-color: rgba(251, 191, 36, 0.3);
-  color: rgb(253 230 138);
-}
-
-.passwords-icon-button {
-  display: grid;
-  place-items: center;
-  min-width: 2rem;
-  height: 2rem;
-  padding: 0 0.3rem;
-  border-radius: var(--vast-radius-checkbox);
-  color: var(--vast-muted);
-}
-
-.passwords-icon-button:hover {
-  background: var(--vast-color-state-hover);
-  color: var(--vast-text);
-}
-
-.passwords-icon-button--danger:hover {
-  color: rgb(254 202 202);
-}
-
-.passwords-search {
-  display: flex;
-  flex: 1 1 16rem;
-  align-items: center;
-  gap: 0.5rem;
-  min-width: 0;
-  height: 2.3rem;
-  padding: 0 0.75rem;
-  border: 1px solid var(--vast-color-border-default);
-  border-radius: var(--vast-radius-control);
-  background: color-mix(in srgb, var(--vast-bg) 70%, transparent);
-}
-
-.passwords-search input {
-  min-width: 0;
-  flex: 1;
-  background: transparent;
-  color: var(--vast-text);
-  font-size: 0.85rem;
-  outline: none;
 }
 
 /* ---------------------------------------------------------------
@@ -5545,11 +5439,6 @@ textarea.passwords-input {
   --vast-menu-row-height: 2.125rem;
   --vast-menu-inset-min: 0.75rem;
   --vast-menu-inset-max: 0.75rem;
-}
-
-.password-suggestions.vast-menu-surface {
-  --vast-menu-row-height: 2.75rem;
-  --vast-menu-inset-min: 0.3rem;
 }
 
 /* Floating menus and lists never keep an empty scrollbar track: the global

@@ -71,6 +71,41 @@ async function translatePage(page: PageTranslator, mode: 'replace' | 'bilingual'
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 400))
 
+await test('content inserted during the first batch is translated and restored', async () => {
+  document.body.innerHTML = '<p>Start translating this article today.</p>'
+  const page = new PageTranslator()
+  delayMs = 150
+  const started = translatePage(page)
+  while (calls === 0) await new Promise((resolve) => setTimeout(resolve, 10))
+  const added = document.createElement('p')
+  added.textContent = 'New information appeared during translation.'
+  document.body.append(added)
+  try {
+    await started
+    await settle()
+    await settle()
+    assert(added.textContent === 'NEW INFORMATION APPEARED DURING TRANSLATION.', added.textContent!)
+  } finally { page.restore() }
+  assert(String(added.textContent) === 'New information appeared during translation.', added.textContent!)
+})
+
+await test('replacement body and its later updates are translated', async () => {
+  document.body.innerHTML = '<p>The first article is now visible.</p>'
+  const page = new PageTranslator()
+  await translatePage(page)
+  const replacement = document.createElement('body')
+  replacement.innerHTML = '<p>The replacement article is now visible.</p>'
+  document.body.replaceWith(replacement)
+  try {
+    await settle()
+    assert(replacement.textContent === 'THE REPLACEMENT ARTICLE IS NOW VISIBLE.', replacement.textContent!)
+    replacement.insertAdjacentHTML('beforeend', '<p>Another entry followed the replacement.</p>')
+    await settle()
+    assert(replacement.lastElementChild!.textContent === 'ANOTHER ENTRY FOLLOWED THE REPLACEMENT.', replacement.textContent!)
+  } finally { page.restore() }
+  assert(replacement.firstElementChild!.textContent === 'The replacement article is now visible.', replacement.textContent!)
+})
+
 await test('nested formatting reuses the page elements and their listeners', async () => {
   document.body.innerHTML = '<p id="p">Read <a id="a" href="/guide" class="x">the <b>full</b> guide</a> today.</p>'
   const link = document.getElementById('a')!

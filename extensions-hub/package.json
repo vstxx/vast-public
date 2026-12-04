@@ -10,6 +10,7 @@
     "build": "wrangler deploy --dry-run --config wrangler.jsonc --env= --outdir dist",
     "build:signer": "wrangler deploy --dry-run --config signer/wrangler.jsonc --env= --outdir dist-signer",
     "observability:production": "node ../scripts/configure-worker-observability.mjs vast-extensions-hub vast-extensions-hub-signer",
-    "dev": "wrangler dev --local --config wrangler.jsonc"
+    "dev": "wrangler dev --local --config wrangler.jsonc",
+    "demo": "node demo/start.mjs"
   }
 }

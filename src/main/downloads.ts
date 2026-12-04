@@ -1,10 +1,10 @@
 import { shell } from 'electron/common'
 import { BrowserWindow, app, dialog, session } from 'electron/main'
-import type { DownloadItem as ElectronDownloadItem, Session } from 'electron/main'
+import type { DownloadItem as ElectronDownloadItem, SaveDialogOptions, Session } from 'electron/main'
 import { createHash, randomUUID } from 'node:crypto'
-import { createReadStream } from 'node:fs'
+import { accessSync, constants, createReadStream, lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
-import { extname, join, resolve } from 'node:path'
+import { basename, extname, join, resolve } from 'node:path'
 import { DEFAULT_SETTINGS } from '../shared/constants'
 import type { BrowserSettings, DownloadItem } from '../shared/types'
 import { alertScanResult, scanDownloadedFile } from './scanner'
@@ -39,12 +39,13 @@ const executableExtensions = new Set([
 
 function normalizeDownload(item: ElectronDownloadItem, id: string, state: DownloadItem['state'], sha256?: string): DownloadItem {
   const now = Date.now()
+  const savePath = item.getSavePath()
   return {
     id,
-    filename: item.getFilename(),
+    filename: savePath ? basename(savePath) : item.getFilename(),
     url: item.getURL(),
     mimeType: item.getMimeType(),
-    savePath: item.getSavePath(),
+    savePath,
     sha256,
     receivedBytes: item.getReceivedBytes(),
     totalBytes: item.getTotalBytes(),
@@ -154,6 +155,93 @@ function currentDownloadSettings(): BrowserSettings {
   return (downloadSettings ?? (() => DEFAULT_SETTINGS))()
 }
 
+function isWritableDirectory(path: string): boolean {
+  try {
+    if (!statSync(path).isDirectory()) return false
+    accessSync(path, constants.W_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function downloadPickerDirectory(): string {
+  const { directory } = currentDownloadSettings().downloads
+  return directory && isWritableDirectory(directory) ? directory : app.getPath('downloads')
+}
+
+const reservedDownloadPaths = new Set<string>()
+
+function reserveDownloadPath(directory: string, filename: string): { path: string; release: () => void } {
+  const realDirectory = realpathSync.native(directory)
+  const extension = extname(filename)
+  const stem = basename(filename, extension)
+  for (let index = 0; ; index++) {
+    const name = index === 0 ? filename : `${stem} (${index})${extension}`
+    const path = join(realDirectory, name)
+    // macOS and Windows volumes are usually case insensitive.
+    const key = process.platform === 'linux' ? path : path.normalize('NFC').toLowerCase()
+    if (reservedDownloadPaths.has(key)) continue
+    // A symlink (including a broken one) also occupies the destination.
+    if (lstatSync(path, { throwIfNoEntry: false })) continue
+    reservedDownloadPaths.add(key)
+    return { path: join(directory, name), release: () => { reservedDownloadPaths.delete(key) } }
+  }
+}
+
+function downloadDestination(suggestedFilename: string) {
+  const { directory, askWhereToSave } = currentDownloadSettings().downloads
+  const systemDirectory = app.getPath('downloads')
+  const preferredDirectory = directory || systemDirectory
+  let filename = basename(suggestedFilename)
+  if (!filename || filename === '.' || filename === '..') filename = 'download'
+  if (process.platform === 'win32' && /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(filename)) filename = `_${filename}`
+
+  if (!askWhereToSave) {
+    try {
+      if (!directory) mkdirSync(systemDirectory, { recursive: true })
+      if (isWritableDirectory(preferredDirectory)) {
+        return { reservation: reserveDownloadPath(preferredDirectory, filename) }
+      }
+    } catch (error) {
+      console.warn('[downloads] Could not assign an automatic save path:', error)
+    }
+  }
+
+  const folderUsable = isWritableDirectory(preferredDirectory)
+  return {
+    defaultPath: join(folderUsable ? preferredDirectory : systemDirectory, filename),
+    title: folderUsable ? undefined : 'Download folder unavailable. Choose where to save.'
+  }
+}
+
+/** Use the same destination policy for files written by Vast's own viewer. */
+export async function saveFileDownload(
+  owner: BrowserWindow,
+  filename: string,
+  options: SaveDialogOptions,
+  write: (path: string, exclusive: boolean) => Promise<void>
+): Promise<string | undefined> {
+  const destination = downloadDestination(filename)
+  if (destination.reservation) {
+    const { path, release } = destination.reservation
+    try {
+      await write(path, true)
+      return path
+    } finally {
+      release()
+    }
+  }
+  const selection = await dialog.showSaveDialog(owner, {
+    ...options,
+    title: destination.title ?? options.title,
+    defaultPath: destination.defaultPath
+  })
+  if (selection.canceled || !selection.filePath) return undefined
+  await write(selection.filePath, false)
+  return selection.filePath
+}
+
 function dangerType(item: ElectronDownloadItem): string | undefined {
   return typeof (item as ElectronDownloadItem & { getDangerType?: () => string }).getDangerType === 'function'
     ? (item as ElectronDownloadItem & { getDangerType: () => string }).getDangerType()
@@ -182,6 +270,81 @@ function confirmDangerousDownload(mainWindow: BrowserWindow, item: ElectronDownl
     noLink: true
   })
   return result === 1
+}
+
+/** Hashes and scans a completed file, then publishes the scan verdict. */
+async function scanCompletedDownload(
+  download: DownloadItem,
+  owner: () => BrowserWindow | undefined,
+  persist: boolean
+): Promise<void> {
+  const savePath = download.savePath!
+  const sha256 = await sha256File(savePath).catch(() => undefined)
+  download.sha256 = sha256
+  let result: Awaited<ReturnType<typeof scanDownloadedFile>> | undefined
+  try {
+    result = await scanDownloadedFile(savePath, download.filename, download.mimeType ?? '')
+  } catch (error) {
+    console.warn('[downloads] Security scan failed:', error)
+  }
+  const scannedDownload: DownloadItem = result
+    ? {
+        ...download,
+        scanStatus: result.status,
+        scanFindings: [...result.threats, ...result.warnings],
+        scannedSha256: sha256,
+        scanCompletedAt: Date.now(),
+        updatedAt: Date.now()
+      }
+    : {
+        ...download,
+        scanStatus: 'scan-failed',
+        scanFindings: ['The security scan did not complete.'],
+        scannedSha256: sha256,
+        scanCompletedAt: Date.now(),
+        updatedAt: Date.now()
+      }
+  const currentWindow = owner()
+  await publishDownload(currentWindow, scannedDownload, persist)
+  if (currentWindow && result) await alertScanResult(currentWindow, download.filename, result)
+}
+
+/**
+ * Records a file Vast wrote itself (a PDF saved from the built-in viewer) as
+ * a completed download: it shows the completion notification, appears in the
+ * Downloads panel, and is scanned like any other download before it can be
+ * opened from there.
+ */
+export async function recordSavedDownload(input: {
+  owner: BrowserWindow
+  savePath: string
+  url: string
+  mimeType: string
+  sourceSession?: Session
+}): Promise<void> {
+  const info = await stat(input.savePath)
+  const now = Date.now()
+  const sourceSession = input.sourceSession
+  const persist = !sourceSession || typeof sourceSession.isPersistent !== 'function' || sourceSession.isPersistent()
+  const download: DownloadItem = {
+    id: randomUUID(),
+    filename: basename(input.savePath),
+    url: input.url,
+    mimeType: input.mimeType,
+    savePath: input.savePath,
+    receivedBytes: info.size,
+    totalBytes: info.size,
+    state: 'completed',
+    paused: false,
+    scanStatus: 'scanning',
+    startedAt: now,
+    updatedAt: now,
+    sourcePartition: sourceSession ? sessionPartitions.get(sourceSession) : undefined
+  }
+  if (sourceSession) downloadSessions.set(download.id, sourceSession)
+  const owner = (): BrowserWindow | undefined => !input.owner.isDestroyed() ? input.owner : currentDownloadWindow()
+  await publishDownload(owner(), download, persist)
+  await scanCompletedDownload(download, owner, persist)
 }
 
 export function configureDownloadsForSession(targetSession: Session, partition?: string): void {
@@ -216,6 +379,20 @@ export function configureDownloadsForSession(targetSession: Session, partition?:
 
     if ((!app.isPackaged || performanceProbeEnabled()) && process.env.VAST_TEST_DOWNLOAD_DIR) {
       item.setSavePath(join(process.env.VAST_TEST_DOWNLOAD_DIR, item.getFilename()))
+    } else {
+      const destination = downloadDestination(item.getFilename())
+      if (destination.reservation) {
+        const { path, release } = destination.reservation
+        try {
+          item.setSavePath(path)
+          item.once('done', release)
+        } catch (error) {
+          release()
+          throw error
+        }
+      } else {
+        item.setSaveDialogOptions({ defaultPath: destination.defaultPath, title: destination.title ?? 'Save download' })
+      }
     }
 
     activeDownloadItems.set(id, item)
@@ -240,37 +417,7 @@ export function configureDownloadsForSession(targetSession: Session, partition?:
         if (completed && download.savePath) download.scanStatus = 'scanning'
         // Terminal transfer state is durable before hashing or scanning starts.
         await publishDownload(downloadOwner(), download, persistDownload)
-        const sha256 = completed && download.savePath ? await sha256File(download.savePath).catch(() => undefined) : undefined
-        download.sha256 = sha256
-
-        if (download.state === 'completed' && download.savePath) {
-          let result: Awaited<ReturnType<typeof scanDownloadedFile>> | undefined
-          try {
-            result = await scanDownloadedFile(download.savePath, download.filename, download.mimeType ?? item.getMimeType() ?? '')
-          } catch (error) {
-            console.warn('[downloads] Security scan failed:', error)
-          }
-          const scannedDownload: DownloadItem = result
-            ? {
-                ...download,
-                scanStatus: result.status,
-                scanFindings: [...result.threats, ...result.warnings],
-                scannedSha256: sha256,
-                scanCompletedAt: Date.now(),
-                updatedAt: Date.now()
-              }
-            : {
-                ...download,
-                scanStatus: 'scan-failed',
-                scanFindings: ['The security scan did not complete.'],
-                scannedSha256: sha256,
-                scanCompletedAt: Date.now(),
-                updatedAt: Date.now()
-              }
-          const currentWindow = downloadOwner()
-          await publishDownload(currentWindow, scannedDownload, persistDownload)
-          if (currentWindow && result) await alertScanResult(currentWindow, download.filename, result)
-        }
+        if (completed && download.savePath) await scanCompletedDownload(download, downloadOwner, persistDownload)
       })().catch((error) => {
         console.warn('[downloads] Failed to finalize download state:', error)
       })
@@ -302,6 +449,18 @@ export async function clearCompletedDownloadHistory(): Promise<void> {
   await clearCompletedDownloads()
   for (const [key, item] of runtimeDownloads) {
     if (item.state !== 'completed' && item.state !== 'cancelled') continue
+    runtimeDownloads.delete(key)
+    downloadSessions.delete(item.id)
+  }
+}
+
+/**
+ * Delete browsing data: forgets finished downloads started at or after
+ * `since` from this run's list. Files stay on disk; active downloads stay.
+ */
+export function forgetDownloadHistory(since: number): void {
+  for (const [key, item] of runtimeDownloads) {
+    if (item.state === 'progressing' || item.startedAt < since) continue
     runtimeDownloads.delete(key)
     downloadSessions.delete(item.id)
   }

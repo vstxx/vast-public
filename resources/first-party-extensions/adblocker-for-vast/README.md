@@ -1,4 +1,4 @@
-# Adblocker for Vast 1.1.0
+# Adblocker for Vast 1.1.1
 
 Optional Extensions Hub package. The browser ships no blocking engine or filter
 lists. Stable ID: `ighghepofocdonohadbmkbgmphppdagk`; never regenerate manifest.key.
@@ -10,7 +10,7 @@ From the Vast repository root, with dependencies installed:
 ```powershell
 npm run extension:adblock:typecheck
 npm run extension:adblock:build
-npm run extension:pack -- resources/first-party-extensions/adblocker-for-vast --out artifacts/Adblocker-for-Vast-1.1.0.vext --publisher-id publisher_7b1e2c9f4a806d3e5b709c12
+npm run extension:pack -- resources/first-party-extensions/adblocker-for-vast --out artifacts/Adblocker-for-Vast-1.1.1.vext --publisher-id publisher_7b1e2c9f4a806d3e5b709c12
 npm run test:adblock:extension-e2e
 ```
 

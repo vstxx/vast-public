@@ -85,9 +85,10 @@ test('retired product files are ignored only at the backup compatibility boundar
 })
 
 test('legacy updater edition input is accepted but does not select or block a payload', () => {
-  const updater = read('resources/updater/VastUpdater.ps1')
-  assert.match(updater, /legacy edition\/targetEdition config fields are accepted/)
-  assert.match(updater, /intentionally have no effect/)
-  assert.doesNotMatch(updater, /EditionMismatch|Resolve-ManifestPayload|Normalize-Edition/)
-  assert.doesNotMatch(updater, /\"edition\"|\"targetEdition\"/)
+  const cli = read('tools/vast-updater/src/main.rs')
+  assert.match(cli, /legacy edition\/targetEdition config fields are accepted/)
+  assert.match(cli, /intentionally have no effect/)
+  for (const source of [read('tools/vast-updater/src/standalone.rs'), read('tools/vast-updater/src/bootstrap.rs')]) {
+    assert.doesNotMatch(source, /edition/i)
+  }
 })

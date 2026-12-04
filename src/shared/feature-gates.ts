@@ -18,6 +18,7 @@ export const VastFeatures = {
   SessionTimeline: 'session-timeline',
   AdvancedDiagnostics: 'advanced-diagnostics',
   Spoofing: 'spoofing',
+  AgenticUse: 'agentic-use',
   AdvancedImportExport: 'advanced-import-export',
   MultipleWorkspaces: 'multiple-workspaces',
   ExperimentalThemes: 'experimental-themes'
@@ -96,6 +97,12 @@ export const FEATURE_REGISTRY: Record<FeatureId, FeatureGate> = {
     label: 'Spoofing',
     description: 'Best-effort user-agent, locale, timezone, hardware, and location privacy controls.',
     lab: 'spoofing'
+  },
+  [VastFeatures.AgenticUse]: {
+    id: VastFeatures.AgenticUse,
+    label: 'Agentic Use',
+    description: 'Let local AI agents operate browser tabs and Vast features you approve.',
+    lab: 'agenticUse'
   },
   [VastFeatures.AdvancedImportExport]: {
     id: VastFeatures.AdvancedImportExport,

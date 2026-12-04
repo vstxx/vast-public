@@ -5,8 +5,8 @@ import { validatePublisherPackage } from '../extensions-hub/src/validation.ts'
 
 const publisherId = 'publisher_7b1e2c9f4a806d3e5b709c12'
 const packages = [
-  { file: 'Bitwarden-2026.8.0.vext', id: 'nngceckbapebfimnlniiiahkandclblb', version: '2026.8.0', commit: 'f60a4606b7581c338d18091a98640ee71392f015' },
-  { file: 'Proton-Pass-1.40.2.vext', id: 'ghmbeldphafepmbegfdlkpapadhbakde', version: '1.40.2', commit: '3dd430f4de8ad38e23a70dd39e9861973f9abfd7' }
+  { file: 'Bitwarden-2026.10.2.vext', id: 'nngceckbapebfimnlniiiahkandclblb', version: '2026.10.2', commit: 'a540dcdb74db44fd90d20d721ef91a7225d5a34f' },
+  { file: 'Proton-Pass-1.45.0.vext', id: 'ghmbeldphafepmbegfdlkpapadhbakde', version: '1.45.0', commit: 'dff435a6bfd387b7b70b5303427751a4dc291b74' }
 ]
 
 for (const expected of packages) {

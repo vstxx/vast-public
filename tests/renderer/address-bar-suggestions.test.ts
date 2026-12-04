@@ -21,7 +21,7 @@ test('switching to a page takes focus out of the address bar; a New Tab keeps it
 test('startup asks for stored data and the Web Store status at the same time', () => {
   const app = read('app/App.tsx')
   const status = app.indexOf('const cwsNavigationStatus = window.vast.app.cwsNavigationStatus()')
-  assert.ok(status > 0 && status < app.indexOf('void loadProfile(true)'))
+  assert.ok(status > 0 && status < app.indexOf('loadProfile(true'))
   assert.match(read('store/profile-persistence.ts'), /window\.vast\.storage\.loadStartup\(\)/)
   assert.match(app, /const cwsNavigation = await cwsNavigationStatus/)
 })

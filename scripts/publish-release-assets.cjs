@@ -37,7 +37,11 @@ async function main() {
     if (!release) throw new Error(`Draft release for ${tag} was not found after creation.`)
   }
   if (release.prerelease !== (process.env.VAST_RELEASE_CHANNEL === 'beta')) throw new Error('Existing release channel differs from the candidate.')
-  assertExpectedReleaseAssets(release.assets, assets.map(file => basename(file)))
+  const expectedNames = assets.map(file => basename(file))
+  if (process.env.VAST_VERIFY_LINUX_ASSETS === '1') {
+    expectedNames.push(...require('./release-files.cjs').linuxReleaseFiles(version))
+  }
+  assertExpectedReleaseAssets(release.assets, expectedNames)
   const missing = []
   // Validate all existing files first, before uploading any missing file.
   for (const file of assets) {

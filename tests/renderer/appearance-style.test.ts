@@ -23,7 +23,7 @@ test('transparency sets how see-through floating surfaces are, capped for readab
   assert.equal(style(0)['--vast-float-opacity'], '100.0%')
   assert.equal(style(0)['--vast-float-alpha'], '1.000')
   assert.equal(style(100)['--vast-float-opacity'], '30.0%')
-  assert.equal(style(DEFAULT_SETTINGS.appearance.transparency)['--vast-float-opacity'], '89.5%')
+  assert.equal(style(DEFAULT_SETTINGS.appearance.transparency)['--vast-float-opacity'], '79.0%')
 })
 
 test('frost blurs see-through surfaces, and is off when nothing shows through', () => {
@@ -53,9 +53,15 @@ test('background blur only changes the backdrop behind dialogs', () => {
   assert.equal(style(0)['--vast-float-opacity'], style(100)['--vast-float-opacity'])
 })
 
-test('theme surfaces take the surface tint only when it differs from the default', () => {
-  const neutral = appearanceStyle(DEFAULT_SETTINGS) as Record<string, string>
+test('the old purple default tint stays neutral; other tints, the current default included, apply', () => {
+  const legacy = structuredClone(DEFAULT_SETTINGS)
+  legacy.appearance.surfaceTintColor = '#1d1127'
+  const neutral = appearanceStyle(legacy) as Record<string, string>
   assert.equal(neutral['--vast-surface-tint-mix'], '0%')
+  assert.equal(neutral['--vast-surface-tint'], '#141414')
+  const current = appearanceStyle(DEFAULT_SETTINGS) as Record<string, string>
+  assert.equal(current['--vast-surface-tint'], '#212121')
+  assert.equal(current['--vast-surface-tint-mix'], '22%')
   const tinted = structuredClone(DEFAULT_SETTINGS)
   tinted.appearance.surfaceTintColor = '#2a6bff'
   assert.equal((appearanceStyle(tinted) as Record<string, string>)['--vast-surface-tint-mix'], '22%')
@@ -71,6 +77,6 @@ test('cyan utilities and the glow shadow are the accent color', async () => {
 test('a profile saved before Transparency existed gets the default, not NaN', () => {
   const legacy = structuredClone(DEFAULT_SETTINGS) as typeof DEFAULT_SETTINGS
   delete (legacy.appearance as Partial<typeof legacy.appearance>).transparency
-  assert.equal((appearanceStyle(legacy) as Record<string, string>)['--vast-float-opacity'], '89.5%')
-  assert.equal(DEFAULT_SETTINGS.appearance.transparency, 15)
+  assert.equal((appearanceStyle(legacy) as Record<string, string>)['--vast-float-opacity'], '79.0%')
+  assert.equal(DEFAULT_SETTINGS.appearance.transparency, 30)
 })

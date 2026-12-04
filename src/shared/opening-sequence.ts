@@ -40,7 +40,7 @@ type OpeningVoice = {
 export const OPENING_AUDIO = {
   durationMs: OPENING_SEQUENCE.totalMs,
   closeBufferMs: 420,
-  defaultVolume: 0,
+  defaultVolume: 100,
   maxGainScale: 5.5,
   masterPeakMs: 1_260,
   fadeOutStartMs: 2_100,

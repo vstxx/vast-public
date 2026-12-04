@@ -24,6 +24,7 @@ if (!electronExecutable || !fs.existsSync(electronExecutable)) {
 let appProcess
 let pageServer
 let fixturePreparedAt
+let fixtureVersion
 const rendererIssues = []
 
 const assertionTimeout = process.env.CI === 'true' ? 60_000 : 20_000
@@ -38,7 +39,7 @@ function seedRegistry() {
     extensions: [{
       id: fixtureId,
       name: 'Adblocker for Vast',
-      version: '1.1.0',
+      version: fixtureVersion,
       description: 'Deterministic unpacked extension fixture for Vast runtime tests.',
       path: fixturePath,
       enabled: true,
@@ -335,7 +336,8 @@ async function stop(child) {
 
 async function run() {
   const { parseVextPackage } = await import('../src/shared/vext-format.ts')
-  const parsed = await parseVextPackage(new Uint8Array(fs.readFileSync(path.join(root,'artifacts/Adblocker-for-Vast-1.1.0.vext'))))
+  const parsed = await parseVextPackage(new Uint8Array(fs.readFileSync(path.join(root,'artifacts/Adblocker-for-Vast-1.1.1.vext'))))
+  fixtureVersion = parsed.metadata.version
   assert(parsed.metadata.extension_id===fixtureId,'Package identity mismatch')
   for(const [name,bytes] of parsed.files){ const target=path.resolve(fixturePath,name); assert(target.startsWith(fixturePath+path.sep),'Unsafe archive path'); fs.mkdirSync(path.dirname(target),{recursive:true}); fs.writeFileSync(target,bytes) }
   // These rules exist only in the extracted test fixture, never in the upload.

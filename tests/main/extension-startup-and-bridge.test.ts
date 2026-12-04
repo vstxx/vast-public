@@ -11,8 +11,9 @@ const bridge = read('extensions/extension-network-bridge.ts')
 test('the window opens while extensions are restored; tab requests wait for them', () => {
   assert.doesNotMatch(main, /await extensionManager\.initialize\(/)
   assert.match(main, /const extensionsRestored = extensionManager\.initialize\(startupData\.workspaces\)/)
-  assert.match(main, /holdTabRequestsUntil\(extensionsRestored\)/)
-  assert.ok(main.indexOf('holdTabRequestsUntil(extensionsRestored)') < main.indexOf("kind: 'primary'"), 'the hold is in place before the primary window exists')
+  // After an unclean exit the hold also covers Clear on exit's website data.
+  assert.match(main, /const tabRequestsReady = clearOnExitAfterCrash\s*\? extensionsRestored\.then\([\s\S]*?: extensionsRestored\s*holdTabRequestsUntil\(tabRequestsReady\)/)
+  assert.ok(main.indexOf('holdTabRequestsUntil(tabRequestsReady)') < main.indexOf("kind: 'primary'"), 'the hold is in place before the primary window exists')
   // Only web requests from tab webviews wait, never longer than the cap.
   assert.match(sessions, /export function holdTabRequestsUntil\(ready: Promise<unknown>, maxMs = 15_000\)/)
   assert.match(sessions, /return webContents\.fromId\(details\.webContentsId\)\?\.getType\(\) === 'webview'/)

@@ -24,6 +24,6 @@ test('back/forward, history and site memory come from main-process navigation st
   const onState = handler('onNavigationState', 'onTitle')
   assert.match(onState, /if \(state\.webContentsId !== webContentsIdRef\.current\) return/)
   assert.match(onState, /updateTab\(tab\.id, \{ canGoBack: state\.canGoBack, canGoForward: state\.canGoForward, security: state\.security(?:, \.\.\.historyPatch)? \}\)/)
-  assert.match(onState, /addHistoryEntry\(\{\s+title: state\.title \|\| latestTab\.title,\s+url: state\.url/)
+  assert.match(onState, /addHistoryEntry\(\{\s+tabId: latestTab\.id,\s+title: state\.title \|\| latestTab\.title,\s+url: state\.url/)
   assert.match(surface, /for \(const state of unmatchedNavigationStates\.splice\(0\)\) onNavigationState\(state\)/, 'a first navigation reported before the id is known is replayed')
 })

@@ -49,7 +49,7 @@ test('settings search provides clear and empty states', () => {
 
 test('settings search catalog covers every section and a broad function inventory', () => {
   const sections = new Set<SettingsSearchSectionId>(settingsSearchCatalog.map((entry) => entry.section))
-  assert.equal(sections.size, 14)
+  assert.equal(sections.size, 15)
   assert.ok(settingsSearchCatalog.length >= 160)
   assert.equal(new Set(settingsSearchCatalog.map((entry) => `${entry.section}:${entry.label}`)).size, settingsSearchCatalog.length)
 })
@@ -70,8 +70,11 @@ test('settings search finds exact functions, synonyms, Polish terms, and word-or
   expectMatch('tryb ciemny', 'Force dark mode on websites')
   expectMatch('mikrofon', 'Microphone')
   expectMatch('cookies third party', 'Block third-party cookies')
-  expectMatch('default browser', 'set browser as default')
+  expectMatch('default browser', 'Default browser')
+  expectMatch('set as default', 'Default browser')
   expectMatch('duck duck go', 'Search engine')
+  expectMatch('folder pobierania', 'Download folder', 'Downloads')
+  expectMatch('pytaj gdzie zapisac', 'Ask where to save each file', 'Downloads')
 })
 
 test('settings search tolerates useful typos and respects disabled sections', () => {

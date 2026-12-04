@@ -13,6 +13,7 @@ const featureLabKeys: Readonly<Record<FeatureId, keyof BrowserSettings['labs'] |
   'session-timeline': undefined,
   'advanced-diagnostics': 'advancedDiagnostics',
   spoofing: 'spoofing',
+  'agentic-use': 'agenticUse',
   'advanced-import-export': undefined,
   'multiple-workspaces': undefined,
   'experimental-themes': undefined

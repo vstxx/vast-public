@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "repository": "vstxx/vast",
-  "releaseTag": "ci-cache-electron-c1b1a7c05dd4c4bf",
-  "assetName": "electron-45.3.4-vast-r2-win32-x64.zip",
-  "archiveSha256": "e85c67083438333b6d9b9d96c08cd45df3f0792db7d27a44ea7ee075b9aba2e5",
-  "patchsetRevision": "electron-45.3.4-vast-r2",
-  "patchsetSha256": "f5662d8e8824f1f066c52af84e60a455bfb03d9a59d7f3397456e9d16f160a09",
-  "binarySha256": "c1b1a7c05dd4c4bfbd9b1ecf2109e4169624d42170ce1290737d4c69eda6be84"
+  "releaseTag": "ci-cache-electron-617fe0db718cdd33",
+  "assetName": "electron-45.5.0-vast-r1-win32-x64.zip",
+  "archiveSha256": "5f4462e782052f19a075073d5b69f933b7ec841d6b0f7e86b8f52d1958546fb0",
+  "patchsetRevision": "electron-45.5.0-vast-r1",
+  "patchsetSha256": "2de7602f3b1075a9e1c95fde981d30a346b5d3c1f0e9f20a9ac2ebe2970d9ac5",
+  "binarySha256": "617fe0db718cdd3313a5e2c752958010814502d1f3611ffa5794d1438f6858dd"
 }

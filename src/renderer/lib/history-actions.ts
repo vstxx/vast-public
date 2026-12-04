@@ -1,6 +1,8 @@
 import { flushProfile } from '../store/profile-persistence'
+import { profileGeneration } from '../../shared/profile-mutations'
+import { type CoverHistorySettings, type WorkspaceHistoryPolicy } from '../../shared/history-policy'
 import type { ID, UiNotificationPayload } from '../../shared/types'
-import { useBrowserStore } from '../store/browser-store'
+import { selectVisibleRecordedHistory, useBrowserStore } from '../store/browser-store'
 import { selectHistoryIds, type HistorySelection } from './history-deletion'
 
 export type ToastRequest = Omit<UiNotificationPayload, 'id'> & { id?: string }
@@ -13,6 +15,22 @@ export function showToast(toast: ToastRequest): void {
 async function persistNow(): Promise<void> {
   const result = await flushProfile()
   if (!result.ok) throw new Error(result.error ?? 'History changes could not be saved.')
+}
+
+export function newCoverGeneration(): NonNullable<CoverHistorySettings['generation']> {
+  return { seed: crypto.randomUUID(), anchorAt: Date.now() }
+}
+
+export async function saveWorkspaceHistoryPolicy(workspaceId: ID, policy: WorkspaceHistoryPolicy): Promise<void> {
+  const generation = profileGeneration(useBrowserStore.getState())
+  try {
+    // Flush visits made before pausing this workspace, including when it was just created.
+    await persistNow()
+    const result = await window.vast.storage.setWorkspaceHistoryPolicy(workspaceId, generation, policy)
+    if (!result.ok) throw new Error(result.error ?? 'The workspace history setting could not be saved.')
+  } catch (error) {
+    showToast({ tone: 'error', title: 'History setting not saved', message: error instanceof Error ? error.message : String(error) })
+  }
 }
 
 function entriesLabel(count: number): string {
@@ -41,8 +59,8 @@ export async function confirmClearAllHistory(confirm: ConfirmDialog, workspaceId
  */
 export async function deleteHistory(selection: HistorySelection): Promise<number> {
   const store = useBrowserStore.getState()
-  const ids = selectHistoryIds(store.history, selection)
   const everything = selection.range === 'all' && !selection.ids && !selection.host && !selection.query && !selection.workspaceId
+  const ids = selectHistoryIds(everything ? store.history : selectVisibleRecordedHistory(store), selection)
   if (ids.length === 0 && !everything) return 0
   const removed = store.removeHistoryEntries(ids)
   try {

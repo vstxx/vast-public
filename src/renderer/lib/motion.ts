@@ -1,17 +1,15 @@
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useReducer, useRef, useState, type RefCallback } from 'react'
 import type { MotionPreference } from '../../shared/types'
 
-// Vast's motion system for floating surfaces: one Web Animation per element at
-// a time, transform and opacity only, no layer hints at rest. Interrupting a
-// surface (close while opening, reopen while closing) starts the new motion
-// from where the element visibly is, so rapid input always ends in the latest
-// requested state. Logical state never waits for motion: callers flip their
+// Vast's floating surfaces run one Web Animation per element at a time, with
+// no layer hints at rest. An interrupted animation resumes from its visible
+// state, so rapid input always ends in the latest requested state. Callers flip their
 // state immediately and only the DOM lingers, inert, while it exits.
 
 export type MotionLevel = 'off' | 'standard' | 'enhanced'
 /** Which way a surface travels in from: below its anchor, above it, or from an edge. */
 export type MotionSide = 'below' | 'above' | 'right' | 'left'
-export type MotionKind = 'menu' | 'popover' | 'context' | 'suggest' | 'find' | 'dialog' | 'backdrop' | 'panel' | 'docked' | 'toast' | 'fade'
+export type MotionKind = 'menu' | 'select' | 'popover' | 'context' | 'suggest' | 'find' | 'dialog' | 'backdrop' | 'panel' | 'docked' | 'toast' | 'fade'
 
 export const MOTION_EXITING_ATTRIBUTE = 'data-motion-exiting'
 
@@ -31,6 +29,7 @@ interface MotionSpec {
 // continuity, never blur, glow or bigger shadows.
 const SPECS: Record<Exclude<MotionKind, 'backdrop'>, Record<Exclude<MotionLevel, 'off'>, MotionSpec>> = {
   menu: { standard: { duration: 150, distance: 4, scale: 0.98 }, enhanced: { duration: 190, distance: 6, scale: 0.97 } },
+  select: { standard: { duration: 150, distance: 8, scale: 1 }, enhanced: { duration: 190, distance: 12, scale: 1 } },
   // Translation and opacity only: for containers that may host web content.
   popover: { standard: { duration: 150, distance: 4, scale: 1 }, enhanced: { duration: 185, distance: 6, scale: 1 } },
   context: { standard: { duration: 130, distance: 3, scale: 0.98 }, enhanced: { duration: 165, distance: 4, scale: 0.975 } },
@@ -45,7 +44,7 @@ const SPECS: Record<Exclude<MotionKind, 'backdrop'>, Record<Exclude<MotionLevel,
 
 const EXIT_RATIO = 0.7
 const DEFAULT_SIDE: Record<MotionKind, MotionSide> = {
-  menu: 'below', popover: 'below', context: 'below', suggest: 'below', find: 'below', dialog: 'below', backdrop: 'below',
+  menu: 'below', select: 'below', popover: 'below', context: 'below', suggest: 'below', find: 'below', dialog: 'below', backdrop: 'below',
   panel: 'right', docked: 'right', toast: 'right', fade: 'below'
 }
 
@@ -96,6 +95,14 @@ export function motionDuration(kind: MotionKind): number {
 
 function hiddenFrame(kind: MotionKind, spec: MotionSpec, side: MotionSide): Keyframe {
   const distance = spec.distance
+  if (kind === 'select') {
+    // Counter the translation at the joined edge so the menu slides out of the trigger.
+    const near = `${distance}px`
+    const far = `calc(100% - ${near})`
+    return side === 'above'
+      ? { clipPath: `inset(${far} 0 ${near})`, transform: `translateY(${near})` }
+      : { clipPath: `inset(${near} 0 ${far})`, transform: `translateY(-${near})` }
+  }
   // A surface below its anchor rises from slightly above; one above it drops
   // from slightly below; edge panels come in from their own edge.
   const x = side === 'right' ? distance : side === 'left' ? -distance : 0
@@ -105,11 +112,12 @@ function hiddenFrame(kind: MotionKind, spec: MotionSpec, side: MotionSide): Keyf
 }
 
 const VISIBLE: Keyframe = { opacity: 1, transform: 'none' }
+const SELECT_VISIBLE: Keyframe = { clipPath: 'inset(0px)', transform: 'none' }
 const running = new WeakMap<Element, Animation>()
 
 // Where an element visibly is while a previous motion is still playing, so the
 // next motion continues from there instead of jumping.
-function takeOver(element: Element): Keyframe | null {
+function takeOver(element: Element, kind: MotionKind): Keyframe | null {
   const previous = running.get(element)
   if (!previous) return null
   running.delete(element)
@@ -118,7 +126,10 @@ function takeOver(element: Element): Keyframe | null {
     return null
   }
   const style = getComputedStyle(element)
-  const frame: Keyframe = { opacity: Number(style.opacity), transform: style.transform === 'none' ? 'none' : style.transform }
+  const { transform } = style
+  const frame: Keyframe = kind === 'select'
+    ? { clipPath: style.clipPath, transform }
+    : { opacity: Number(style.opacity), transform }
   previous.cancel()
   return frame
 }
@@ -131,11 +142,12 @@ function sideOf(element: Element, kind: MotionKind, side?: MotionSide): MotionSi
 /** Plays an element's entrance (or continues it from an interrupted exit). */
 export function playEnter(element: Element, kind: MotionKind, side?: MotionSide): Animation | null {
   const spec = motionSpec(kind)
-  const from = takeOver(element)
+  const from = takeOver(element, kind)
   // Critical surfaces opt out of entrances; a takeover (reopening mid-exit) still eases back.
   if (!spec || typeof element.animate !== 'function' || (!from && element.hasAttribute('data-motion-immediate'))) return null
   const hidden = hiddenFrame(kind, spec, sideOf(element, kind, side))
-  const animation = element.animate([from ?? hidden, VISIBLE], { duration: spec.duration, easing: EASE_ENTER })
+  const visible = kind === 'select' ? SELECT_VISIBLE : VISIBLE
+  const animation = element.animate([from ?? hidden, visible], { duration: spec.duration, easing: EASE_ENTER })
   running.set(element, animation)
   const forget = (): void => { if (running.get(element) === animation) running.delete(element) }
   animation.onfinish = forget
@@ -151,7 +163,7 @@ export function playEnter(element: Element, kind: MotionKind, side?: MotionSide)
  */
 export function playExit(element: Element, kind: MotionKind, done: () => void, side?: MotionSide): () => void {
   const spec = motionSpec(kind)
-  const from = takeOver(element)
+  const from = takeOver(element, kind)
   if (!spec || typeof element.animate !== 'function') {
     done()
     return () => undefined
@@ -164,7 +176,9 @@ export function playExit(element: Element, kind: MotionKind, done: () => void, s
     done()
   }
   const duration = Math.round(spec.duration * EXIT_RATIO)
-  const animation = element.animate([from ?? VISIBLE, hiddenFrame(kind, spec, sideOf(element, kind, side))], { duration, easing: EASE_EXIT, fill: 'forwards' })
+  const visible = kind === 'select' ? SELECT_VISIBLE : VISIBLE
+  const hidden = hiddenFrame(kind, spec, sideOf(element, kind, side))
+  const animation = element.animate([from ?? visible, hidden], { duration, easing: EASE_EXIT, fill: 'forwards' })
   running.set(element, animation)
   animation.onfinish = finish
   // A hidden or throttled window may never tick the animation; never leave a

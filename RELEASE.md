@@ -41,7 +41,6 @@ npm run release:version-check
 npm run test:fuses:integration
 npm run test:electron-version
 npm run test:app
-npm run updater:stage
 npm run test:updater
 ```
 

@@ -33,8 +33,10 @@ test('the renderer has no blue- or purple-tinted near-black colors', () => {
   assert.deepEqual(offenders, [])
 })
 
-test('the default surface tint renders neutral; a chosen tint still applies', () => {
-  const neutral = appearanceStyle(DEFAULT_SETTINGS) as Record<string, string>
+test('the old default surface tint renders neutral; a chosen tint still applies', () => {
+  const legacy = structuredClone(DEFAULT_SETTINGS)
+  legacy.appearance.surfaceTintColor = '#1d1127'
+  const neutral = appearanceStyle(legacy) as Record<string, string>
   assert.equal(neutral['--vast-surface-tint'], '#141414')
   const custom = structuredClone(DEFAULT_SETTINGS)
   custom.appearance.surfaceTintColor = '#2a6bff'

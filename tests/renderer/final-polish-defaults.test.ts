@@ -15,7 +15,7 @@ test('clean launch keeps the new tab configurable but hides non-neutral dashboar
   assert.equal(DEFAULT_SETTINGS.newTab.showNotes, false)
   assert.equal(DEFAULT_SETTINGS.newTab.showTodos, false)
   assert.equal(DEFAULT_SETTINGS.newTab.showSessionTimeline, false)
-  assert.equal(DEFAULT_SETTINGS.sidePanel.mode, 'auto')
+  assert.equal(DEFAULT_SETTINGS.sidePanel.mode, 'overlay')
   assert.ok(DEFAULT_SETTINGS.sidePanel.width >= 304)
   assert.deepEqual(DEFAULT_SETTINGS.extensionMenu, { width: 368, height: 452 })
 })

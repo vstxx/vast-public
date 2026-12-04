@@ -122,7 +122,6 @@ function PdfSelect<T extends string | number>({
       onChange={onChange}
       ariaLabel={label}
       className={`pdf-select ${compact ? 'pdf-select-compact' : ''}`}
-      align="end"
     />
   )
 }

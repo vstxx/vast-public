@@ -77,7 +77,9 @@ export class PageTranslator {
   private readonly pending = new Set<Node>()
   private readonly stale = new Set<Element>()
   private readonly attributeChanges = new Map<Element, Set<string>>()
+  private readonly inFlight = new Set<Segment>()
   private observer: MutationObserver | null = null
+  private observedBody: HTMLElement | null = null
   private observerTimer: number | null = null
   private readonly observerPasses: number[] = []
   private reportTimer: number | null = null
@@ -112,17 +114,18 @@ export class PageTranslator {
   async translate(source: string, target: string, displayMode: DisplayMode): Promise<PageState> {
     if (this.state.status === 'translating') return { ...this.state }
     // A different language or display asked for while translated: start from the original.
-    if (this.state.status === 'translated') {
-      if (this.state.source === source && this.state.target === target && this.displayMode === displayMode) return { ...this.state }
+    if (this.state.status === 'translated' || this.state.status === 'error') {
+      if (this.state.status === 'translated' && !this.state.error && this.state.source === source && this.state.target === target && this.displayMode === displayMode) return { ...this.state }
       this.restore()
     }
     const generation = ++this.generation
-    Object.assign(this.state, { status: 'translating', source, target, done: 0, total: 0, error: null, kept: 0 })
+    Object.assign(this.state, { status: 'translating', source, target, displayMode, done: 0, total: 0, error: null, kept: 0 })
     this.displayMode = displayMode
     this.pageLanguage = normalizeLanguageTag(document.documentElement.getAttribute('lang'))
     this.routes.clear()
     this.report(true)
     try {
+      this.startObserver()
       const segments = collectSegments(document.body, this.options())
       const title = document.querySelector('head > title')
       if (title) segments.unshift(...collectFromNodes([title], this.options()))
@@ -130,14 +133,17 @@ export class PageTranslator {
       await this.translateByLanguage(segments, source, target, generation)
       if (generation !== this.generation) return { ...this.state }
       this.state.status = this.state.error && this.state.done === 0 ? 'error' : 'translated'
-      if (this.state.status === 'translated') this.startObserver()
     } catch (error) {
       if (generation === this.generation) {
         this.state.status = 'error'
         this.state.error = errorMessage(error)
       }
     } finally {
-      if (generation === this.generation) this.report(true)
+      if (generation === this.generation) {
+        if (this.state.status === 'error') this.stopObserver()
+        else this.scheduleChanges()
+        this.report(true)
+      }
     }
     return { ...this.state }
   }
@@ -160,17 +166,18 @@ export class PageTranslator {
     for (const language of [source, ...[...groups.keys()].filter((entry) => entry !== source)]) {
       const group = groups.get(language)
       if (!group) continue
-      if (language !== source && !await this.routeInstalled(language, target)) {
+      const installed = language === source || await this.routeInstalled(language, target, generation)
+      if (generation !== this.generation) return
+      if (!installed) {
         this.state.total -= group.length
         continue
       }
-      if (generation !== this.generation) return
       await this.translateSegments(group, language, target, generation)
       if (this.state.error) return
     }
   }
 
-  private async routeInstalled(source: string, target: string): Promise<boolean> {
+  private async routeInstalled(source: string, target: string, generation: number): Promise<boolean> {
     const key = `${source}>${target}`
     const known = this.routes.get(key)
     if (known !== undefined) return known
@@ -180,25 +187,21 @@ export class PageTranslator {
     } catch {
       installed = false
     }
-    this.routes.set(key, installed)
+    if (generation === this.generation) this.routes.set(key, installed)
     return installed
   }
 
   private async translateSegments(segments: Segment[], source: string, target: string, generation: number): Promise<void> {
     const fresh = segments.filter((segment) => !this.output.has(segment.text))
     this.state.total -= segments.length - fresh.length
+    for (const segment of fresh) this.inFlight.add(segment)
     this.withObserverPaused(fresh, () => { for (const segment of fresh) this.renderer.markPending(segment) })
     const scheduler = createScheduler(fresh)
-    const abandon = () => {
-      const rest = scheduler.next(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER)
-      this.withObserverPaused(rest, () => { for (const segment of rest) this.renderer.unmark(segment) })
-      scheduler.stop()
-    }
     try {
       await nextFrame()
       for (;;) {
         await whenVisible()
-        if (generation !== this.generation) return abandon()
+        if (generation !== this.generation) return
         const next = scheduler.next(BATCH_MAX_ITEMS, BATCH_MAX_CHARS)
         if (next.length === 0) break
         // Numbering and serialising happen per batch, so the cost follows what is being sent.
@@ -206,7 +209,10 @@ export class PageTranslator {
         this.withObserverPaused(next, () => {
           for (const segment of next) {
             if (prepareSegment(segment)) batch.push(segment)
-            else this.renderer.unmark(segment)
+            else {
+              this.renderer.unmark(segment)
+              this.inFlight.delete(segment)
+            }
           }
         })
         this.state.total -= next.length - batch.length
@@ -215,22 +221,19 @@ export class PageTranslator {
         try {
           fragments = (await send<{ fragments: string[] }>({ type: 'content:translate', source, target, fragments: batch.map(segmentFragment), priority: 'page' })).fragments
         } catch (error) {
-          this.withObserverPaused(batch, () => { for (const segment of batch) this.renderer.unmark(segment) })
           if (generation === this.generation) {
             this.state.error = errorMessage(error)
             this.report(true)
           }
-          return abandon()
+          return
         }
-        if (generation !== this.generation) {
-          this.withObserverPaused(batch, () => { for (const segment of batch) this.renderer.unmark(segment) })
-          return abandon()
-        }
+        if (generation !== this.generation) return
         let written = 0
         this.withObserverPaused(batch, () => {
           batch.forEach((segment, slot) => {
+            this.inFlight.delete(segment)
             // Reset or restored while in flight: the old answer must not overwrite what replaced it.
-            if (segment.kind === 'element' && segment.element.getAttribute(UNIT_ATTRIBUTE) !== 'pending') return
+            if (segment.kind === 'element' && (this.stale.has(segment.element) || segment.element.getAttribute(UNIT_ATTRIBUTE) !== 'pending')) return
             const applied = this.renderer.apply(segment, fragments[slot] ?? '', { displayMode: this.displayMode, targetLanguage: target })
             if (applied) {
               this.output.remember(applied)
@@ -245,12 +248,14 @@ export class PageTranslator {
       }
     } finally {
       scheduler.stop()
+      if (generation === this.generation) this.clearInFlight()
     }
   }
 
   restore(): PageState {
     this.generation += 1
     this.stopObserver()
+    this.clearInFlight()
     this.deferred.clear()
     this.output.clear()
     this.routes.clear()
@@ -270,19 +275,51 @@ export class PageTranslator {
 
   private startObserver(): void {
     this.stopObserver()
-    const observer = new MutationObserver((mutations) => {
-      let queued = false
-      for (const mutation of mutations) if (this.classify(mutation)) queued = true
-      if (queued) this.schedule()
+    this.observer = new MutationObserver((mutations) => this.recordChanges(mutations))
+    this.observeBody()
+  }
+
+  private observeBody(): void {
+    const observer = this.observer!
+    observer.disconnect()
+    this.observedBody = document.body
+    observer.observe(document.documentElement, { childList: true })
+    if (this.observedBody) {
+      observer.observe(this.observedBody, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: WATCHED_ATTRIBUTES })
+    }
+  }
+
+  private recordChanges(records: MutationRecord[]): void {
+    if (this.observedBody !== document.body) {
+      this.observeBody()
+      this.pageLanguage = normalizeLanguageTag(document.documentElement.getAttribute('lang'))
+      if (this.observedBody) this.pending.add(this.observedBody)
+    }
+    for (const record of records) {
+      if (this.observedBody?.contains(record.target)) this.classify(record)
+    }
+    this.scheduleChanges()
+  }
+
+  private scheduleChanges(): void {
+    if (this.state.status === 'translated' && (this.pending.size || this.stale.size || this.attributeChanges.size)) this.schedule()
+  }
+
+  private clearInFlight(): void {
+    this.withObserverPaused(this.inFlight, () => {
+      for (const segment of this.inFlight) if (segment.kind !== 'element' || !this.stale.has(segment.element)) this.renderer.unmark(segment)
     })
-    observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: WATCHED_ATTRIBUTES })
-    this.observer = observer
+    this.inFlight.clear()
   }
 
   private stopObserver(): void {
     this.observer?.disconnect()
     this.observer = null
+    this.observedBody = null
     this.pending.clear()
+    for (const element of this.stale) {
+      if (element.getAttribute(UNIT_ATTRIBUTE) === 'pending') element.removeAttribute(UNIT_ATTRIBUTE)
+    }
     this.stale.clear()
     this.attributeChanges.clear()
     this.observerPasses.length = 0
@@ -402,19 +439,23 @@ export class PageTranslator {
     if (segments.length === 0) return
     this.observerPasses.push(Date.now())
     this.state.total += segments.length
+    this.state.error = null
     this.state.status = 'translating'
     const generation = this.generation
     await this.translateByLanguage(segments, source, target, generation)
     if (generation === this.generation) {
       this.state.status = 'translated'
       this.report()
-      if (this.pending.size || this.stale.size || this.attributeChanges.size) this.schedule()
+      this.scheduleChanges()
     }
   }
 
   // Our own writes must not come back as mutations. Records the page made in the same turn are
   // replayed rather than dropped, so its content is never lost.
   private withObserverPaused(written: Iterable<Segment | Node>, write: () => void): void {
+    if (!this.observer) return write()
+    const prior = this.observer.takeRecords()
+    if (prior.length) this.recordChanges(prior)
     const ours = new Set<Node>()
     for (const segment of written) {
       if (segment instanceof Node) ours.add(segment)
@@ -426,13 +467,7 @@ export class PageTranslator {
     try {
       write()
     } finally {
-      const records = this.observer?.takeRecords() ?? []
-      let queued = false
-      for (const record of records) {
-        if (ours.has(record.target)) continue
-        if (this.classify(record)) queued = true
-      }
-      if (queued) this.schedule()
+      this.recordChanges(this.observer.takeRecords().filter((record) => !ours.has(record.target)))
     }
   }
 }

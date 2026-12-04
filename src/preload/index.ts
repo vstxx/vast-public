@@ -65,11 +65,29 @@ function subscribe<T>(channel: string, callback: (payload: T) => void): () => vo
 }
 
 const api = {
+  agent: {
+    onEnabled: (callback: Parameters<VastApi['agent']['onEnabled']>[0]) => subscribe('vast:agent:enabled', callback),
+    onRequest: (callback: Parameters<VastApi['agent']['onRequest']>[0]) => subscribe('vast:agent:request', callback),
+    onStatus: (callback: Parameters<VastApi['agent']['onStatus']>[0]) => subscribe('vast:agent:status-changed', callback),
+    status: () => ipcRenderer.invoke('vast:agent:status'),
+    ready: () => ipcRenderer.invoke('vast:agent:ready'),
+    tabsClosed: (tabs: string[]) => ipcRenderer.invoke('vast:agent:tabs-closed', tabs),
+    reply: (id, value, error) => ipcRenderer.invoke('vast:agent:reply', id, value, error),
+    intervene: (id, action) => ipcRenderer.invoke('vast:agent:intervene', id, action),
+    setEnabled: (enabled) => ipcRenderer.invoke('vast:agent:set-enabled', enabled)
+  },
   storage: {
     load: () => ipcRenderer.invoke('vast:storage:load') as Promise<PersistedData>,
     loadStartup: () => ipcRenderer.invoke('vast:storage:startup'),
     loadDeferred: () => ipcRenderer.invoke('vast:storage:deferred'),
     commit: (change) => ipcRenderer.invoke('vast:storage:commit', change),
+    setWorkspaceHistoryPolicy: (workspaceId, generation, policy) => ipcRenderer.invoke('vast:storage:set-workspace-history-policy', workspaceId, generation, policy),
+    onWorkspaceHistoryPolicyChanged: (callback) => {
+      const channel = 'vast:workspace-history-policy-changed'
+      const listener = (_event: Electron.IpcRendererEvent, ...args: Parameters<typeof callback>): void => callback(...args)
+      ipcRenderer.on(channel, listener)
+      return () => ipcRenderer.removeListener(channel, listener)
+    },
     clearHistory: () => ipcRenderer.invoke('vast:storage:clear-history'),
     save: (data) => ipcRenderer.invoke('vast:storage:save', data) as Promise<{ ok: boolean; error?: string }>,
     flush: (data) => ipcRenderer.invoke('vast:storage:flush', data) as Promise<{ ok: boolean; error?: string }>,
@@ -182,6 +200,7 @@ const api = {
   privacy: {
     clearSiteData: (origin, webContentsId) =>
       ipcRenderer.invoke('vast:privacy:clear-site-data', origin, webContentsId) as Promise<{ ok: boolean; error?: string }>,
+    deleteBrowsingData: (request) => ipcRenderer.invoke('vast:privacy:delete-browsing-data', request),
     getSiteInformation: (webContentsId, url) => ipcRenderer.invoke('vast:privacy:site-information', webContentsId, url),
     changeSitePermission: (change) => ipcRenderer.invoke('vast:permissions:change', change),
     clearSitePermissions: () => ipcRenderer.invoke('vast:permissions:clear-all'),
@@ -230,6 +249,8 @@ const api = {
     }
   },
   downloads: {
+    defaultDirectory: () => ipcRenderer.invoke('vast:downloads:default-directory'),
+    chooseDirectory: () => ipcRenderer.invoke('vast:downloads:choose-directory'),
     listCurrent: () => ipcRenderer.invoke('vast:downloads:list-current') as Promise<DownloadItem[]>,
     onChanged: (callback) => {
       const listener = (_event: Electron.IpcRendererEvent, item: DownloadItem) => callback(item)
@@ -248,28 +269,12 @@ const api = {
   },
   passwords: {
     state: () => ipcRenderer.invoke('vast:passwords:state'),
-    accept: (sessionId, choice) => ipcRenderer.invoke('vast:passwords:accept', sessionId, choice),
-    setPopupState: (webContentsId, open, highlighted) => ipcRenderer.invoke('vast:passwords:popup-state', webContentsId, open, highlighted),
-    offerPassword: (offerId) => ipcRenderer.invoke('vast:passwords:offer-password', offerId),
-    resolveOffer: (offerId, action, username) => ipcRenderer.invoke('vast:passwords:resolve-offer', offerId, action, username),
-    currentOffer: (webContentsId) => ipcRenderer.invoke('vast:passwords:current-offer', webContentsId),
     resolveHttpAuth: (requestId, answer) => ipcRenderer.invoke('vast:passwords:resolve-http-auth', requestId, answer),
     forgetHttpAuth: (requestId) => ipcRenderer.invoke('vast:passwords:forget-http-auth', requestId),
     resolveClientCertificate: (requestId, fingerprint) => ipcRenderer.invoke('vast:passwords:resolve-client-certificate', requestId, fingerprint),
-    reveal: (id, fallbackConfirmed) => ipcRenderer.invoke('vast:passwords:reveal', id, fallbackConfirmed),
-    copy: (id, field, fallbackConfirmed) => ipcRenderer.invoke('vast:passwords:copy', id, field, fallbackConfirmed),
-    add: (input) => ipcRenderer.invoke('vast:passwords:add', input),
-    update: (id, change, fallbackConfirmed) => ipcRenderer.invoke('vast:passwords:update', id, change, fallbackConfirmed),
     remove: (id) => ipcRenderer.invoke('vast:passwords:remove', id),
-    setNeverSaved: (origin, never) => ipcRenderer.invoke('vast:passwords:set-never', origin, never),
-    importCsv: () => ipcRenderer.invoke('vast:passwords:import'),
-    exportCsv: (fallbackConfirmed) => ipcRenderer.invoke('vast:passwords:export', fallbackConfirmed),
-    onSuggestions: (callback) => subscribe('vast:passwords:suggestions', callback),
-    onHideSuggestions: (callback) => subscribe('vast:passwords:hide-suggestions', callback),
-    onPopupKey: (callback) => subscribe('vast:passwords:popup-key', callback),
-    onOffer: (callback) => subscribe('vast:passwords:offer', callback),
-    onOfferClosed: (callback) => subscribe('vast:passwords:offer-closed', callback),
-    onPageState: (callback) => subscribe('vast:passwords:page-state', callback),
+    exportLegacy: (fallbackConfirmed) => ipcRenderer.invoke('vast:passwords:export-legacy', fallbackConfirmed),
+    removeLegacy: () => ipcRenderer.invoke('vast:passwords:remove-legacy'),
     onHttpAuth: (callback) => subscribe('vast:passwords:http-auth', callback),
     onClientCertificate: (callback) => subscribe('vast:passwords:client-certificate', callback),
     onClientCertificateClosed: (callback) => subscribe('vast:passwords:client-certificate-closed', callback),

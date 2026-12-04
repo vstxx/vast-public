@@ -9,6 +9,7 @@ export type SettingsSearchSectionId =
   | 'Security'
   | 'Site Data'
   | 'Search'
+  | 'Downloads'
   | 'Automation'
   | 'Workspaces'
   | 'Shortcuts'
@@ -82,7 +83,8 @@ const groups: Record<SettingsSearchSectionId, readonly SearchDefinition[]> = {
     ['Network Devices', 'lan devices discovery urzadzenia sieciowe'],
     ['Automation', 'macros automate workflow automatyzacja makra'],
     ['Diagnostics', 'advanced debug diagnostics logs troubleshooting diagnostyka'],
-    ['Spoofing', 'tools fingerprint identity user agent privacy spoofing maskowanie']
+    ['Spoofing', 'tools fingerprint identity user agent privacy spoofing maskowanie'],
+    ['Agentic Use', 'local AI agent browser control CLI shell permissions']
   ],
   Network: [
     ['Network Devices', 'lan local devices discovery siec urzadzenia sieciowe'],
@@ -127,14 +129,26 @@ const groups: Record<SettingsSearchSectionId, readonly SearchDefinition[]> = {
     ['Fingerprinting exceptions (domains, comma-separated)', 'fingerprint allowlist wyjatki fingerprintingu'],
     ['WebRTC exceptions (domains, comma-separated)', 'rtc allowlist wyjatki webrtc'],
     ['Open WebRTC leak test', 'test ip leak browserleaks sprawdz wyciek'],
-    ['Fake browsing history', 'history noise decoy privacy falszywa historia'],
-    ['Clear cookies/site data on exit', 'delete browsing data shutdown czysc dane przy wyjsciu'],
+    ['Workspace history', 'cover history fake browsing history disable history globally stop browsing history record off noise decoy privacy falszywa historia wylacz historie'],
+    ['Cover routine', 'cover history everyday work learning'],
+    ['Cover language', 'cover history english polish'],
+    ['Cover history length', 'cover history days range'],
     ['Make new workspaces temporary by default', 'private ephemeral incognito workspace prywatne przestrzenie'],
-    ['Disable history globally', 'stop browsing history no history wylacz historie'],
     ['Disable recently closed tabs', 'no closed tab log wylacz ostatnio zamkniete'],
     ['Disable page text capture', 'stop indexing page content wylacz zapis tekstu stron'],
     ['Disable favicons', 'no site icons wylacz ikony stron'],
-    ['Clear cookies/site data', 'delete cache storage cookies wyczysc dane stron']
+    ['Delete browsing data', 'clear browsing data history cookies cache erase wipe usun dane przegladania wyczysc'],
+    ['Time range', 'last hour 24 hours 7 days 4 weeks all time zakres czasu'],
+    ['Browsing history', 'visited pages visit counts clear history usun historie'],
+    ['Download history', 'downloads list clear downloads historia pobierania'],
+    ['Site Memory', 'per site zoom mute side panel remembered pamiec stron'],
+    ['Session snapshots', 'session timeline workspace snapshots migawki sesji'],
+    ['Recently closed tabs', 'reopen closed tabs ostatnio zamkniete karty'],
+    ['Cookies', 'sign out logins ciasteczka'],
+    ['Site storage', 'local storage indexeddb service workers dane witryn'],
+    ['Cached files', 'cache images scripts code cache pamiec podreczna'],
+    ['Site permissions', 'reset permissions allow block uprawnienia stron'],
+    ['Clear when Vast closes', 'clear on exit shutdown delete cookies history on close czysc dane przy wyjsciu']
   ],
   Spoofing: [
     ['Spoofing', 'fingerprint identity masking maskowanie tozsamosci'],
@@ -158,9 +172,8 @@ const groups: Record<SettingsSearchSectionId, readonly SearchDefinition[]> = {
   ],
   Security: [
     ['Security', 'protection safety bezpieczenstwo'],
-    ['Offer to save passwords', 'password manager save logins credentials hasla zapisz'],
-    ['Show saved passwords under login fields', 'autofill fill login username password autouzupelnianie hasla'],
-    ['Passwords', 'password manager saved logins import export csv hasla menedzer'],
+    ['Remember site sign-ins', 'password manager http basic auth sign in login username saved site sign-ins hasla logowanie'],
+    ['Saved site sign-ins', 'password manager saved passwords logins delete export website passwords hasla menedzer'],
     ['HTTPS-only mode', 'secure connections force https tylko https'],
     ['Secure DNS', 'dns over https doh cloudflare google quad9 resolver encrypted dns bezpieczny dns'],
     ['External link confirmation', 'open other apps protocol warning potwierdz linki zewnetrzne'],
@@ -173,7 +186,7 @@ const groups: Record<SettingsSearchSectionId, readonly SearchDefinition[]> = {
   'Site Data': [
     ['Site Data / Permissions', 'website storage permissions dane stron uprawnienia'],
     ['Open Diagnostics & Site Data', 'site storage inspector diagnostics dane witryn'],
-    ['Clear cached site data', 'delete cache storage cookies wyczysc cache'],
+    ['Browsing data', 'delete clear cache storage cookies history wyczysc dane przegladania'],
     ['Camera', 'webcam permission aparat kamera uprawnienie'],
     ['Microphone', 'mic permission mikrofon uprawnienie'],
     ['Location', 'geolocation gps permission lokalizacja uprawnienie'],
@@ -202,7 +215,12 @@ const groups: Record<SettingsSearchSectionId, readonly SearchDefinition[]> = {
     ['Show session timeline', 'new tab browsing timeline os czasu sesji'],
     ['Restore previous session', 'continue tabs after restart przywroc poprzednia sesje'],
     ['Hibernate inactive tabs', 'sleep tabs memory saver uspij nieaktywne karty'],
-    ['set browser as default', 'default browser windows http https domyslna przegladarka']
+    ['Default browser', 'set as default make default windows http https domyslna przegladarka']
+  ],
+  Downloads: [
+    ['Downloads', 'downloads pobieranie pobrania'],
+    ['Download folder', 'location path default destination save files change folder katalog folder pobierania lokalizacja'],
+    ['Ask where to save each file', 'ask before downloading prompt save as automatic downloads pytaj gdzie zapisac plik automatyczne pobieranie']
   ],
   Automation: [
     ['Automation', 'macros workflows automatyzacja makra'],

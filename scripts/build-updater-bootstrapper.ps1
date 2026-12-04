@@ -3,26 +3,26 @@ param(
   [string] $DefaultManifestUrl = '',
   [ValidateSet('internal-unsigned', 'unsigned-public-release', 'authenticode-signed')]
   [string] $SignaturePolicy = 'internal-unsigned',
-  [string] $ExpectedSignerSubject = ''
+  [string] $ExpectedSignerSubject = '',
+  # Tests build elsewhere; releases use release\Updater\VastUpdater-<version>.exe.
+  [string] $OutputPath = ''
 )
 
 $ErrorActionPreference = 'Stop'
 
+# Builds VastUpdater-<version>.exe from tools/vast-updater (Rust). The release
+# values below are compiled into the executable; it downloads that release's
+# update package, verifies it and applies it in place without PowerShell.
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot '..')
 if ([string]::IsNullOrWhiteSpace($Version)) {
   $Version = (Get-Content -Raw -Encoding UTF8 (Join-Path $RepoRoot 'package.json') | ConvertFrom-Json).version
 }
-$Project = Join-Path $RepoRoot 'tools\VastUpdaterBootstrapper\VastUpdaterBootstrapper.csproj'
-$GeneratedConstants = Join-Path $RepoRoot 'tools\VastUpdaterBootstrapper\VastUpdaterBootstrapperConstants.Generated.cs'
-$UpdaterScript = Join-Path $RepoRoot 'release\Updater\VastUpdater.ps1'
-$PublishDir = Join-Path $RepoRoot 'release\Updater\single-file'
-$OutputExe = Join-Path $RepoRoot "release\Updater\VastUpdater-$Version.exe"
+$Crate = Join-Path $RepoRoot 'tools\vast-updater'
+$TargetDir = Join-Path $RepoRoot '.vast-build\vast-updater-bootstrapper-cargo'
+$OutputExe = if ($OutputPath) { $OutputPath } else { Join-Path $RepoRoot "release\Updater\VastUpdater-$Version.exe" }
 
-if (-not (Test-Path -LiteralPath $Project -PathType Leaf)) {
-  throw "Bootstrapper project missing: $Project"
-}
-if (-not (Test-Path -LiteralPath $UpdaterScript -PathType Leaf)) {
-  throw "Staged updater script missing: $UpdaterScript"
+if (-not (Test-Path -LiteralPath (Join-Path $Crate 'Cargo.toml') -PathType Leaf)) {
+  throw "Updater crate missing: $Crate"
 }
 
 if ([string]::IsNullOrWhiteSpace($DefaultManifestUrl)) {
@@ -36,51 +36,23 @@ if ($SignaturePolicy -eq 'authenticode-signed' -and [string]::IsNullOrWhiteSpace
   throw 'ExpectedSignerSubject is required for an authenticode-signed updater.'
 }
 
-$escapedVersion = $Version.Replace('\', '\\').Replace('"', '\"')
-$escapedDefaultManifestUrl = $DefaultManifestUrl.Replace('\', '\\').Replace('"', '\"')
-$escapedSignaturePolicy = $SignaturePolicy.Replace('\', '\\').Replace('"', '\"')
-$escapedExpectedSignerSubject = $ExpectedSignerSubject.Replace('\', '\\').Replace('"', '\"')
-# The release workflow launches Windows PowerShell from PowerShell 7. Its
-# inherited PSModulePath may not contain the Windows PowerShell utility module,
-# so hash the staged file directly without relying on Get-FileHash autoloading.
-$hashStream = [System.IO.File]::OpenRead($UpdaterScript)
-$sha256 = [System.Security.Cryptography.SHA256]::Create()
+$env:VAST_BOOTSTRAPPER_VERSION = $Version
+$env:VAST_BOOTSTRAPPER_MANIFEST_URL = $DefaultManifestUrl
+$env:VAST_BOOTSTRAPPER_SIGNATURE_POLICY = $SignaturePolicy
+$env:VAST_BOOTSTRAPPER_SIGNER_SUBJECT = $ExpectedSignerSubject
 try {
-  $updaterScriptSha256 = ([System.BitConverter]::ToString($sha256.ComputeHash($hashStream))).Replace('-', '').ToLowerInvariant()
+  & cargo build --release --locked --bin vast-updater-bootstrapper --manifest-path (Join-Path $Crate 'Cargo.toml') --target-dir $TargetDir
+  if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE." }
 } finally {
-  $sha256.Dispose()
-  $hashStream.Dispose()
-}
-$logFileName = "VastUpdaterBootstrapper-$Version.log"
-$escapedLogFileName = $logFileName.Replace('\', '\\').Replace('"', '\"')
-
-@"
-internal static partial class VastUpdaterBootstrapperConstants
-{
-  public const string TargetVersion = "$escapedVersion";
-  public const string DefaultManifestUrl = "$escapedDefaultManifestUrl";
-  public static readonly string ExpectedSignaturePolicy = "$escapedSignaturePolicy";
-  public static readonly string ExpectedSignerSubject = "$escapedExpectedSignerSubject";
-  public const string ExpectedUpdaterScriptSha256 = "$updaterScriptSha256";
-  public const string LogFileName = "$escapedLogFileName";
-}
-"@ | Set-Content -LiteralPath $GeneratedConstants -Encoding UTF8
-
-dotnet publish $Project `
-  -c Release `
-  -r win-x64 `
-  --self-contained true `
-  -p:PublishSingleFile=true `
-  -p:EnableCompressionInSingleFile=true `
-  -p:PublishTrimmed=false `
-  -o $PublishDir
-
-$publishedExe = Join-Path $PublishDir 'VastUpdater.exe'
-if (-not (Test-Path -LiteralPath $publishedExe -PathType Leaf)) {
-  throw "Published updater exe missing: $publishedExe"
+  Remove-Item Env:\VAST_BOOTSTRAPPER_VERSION, Env:\VAST_BOOTSTRAPPER_MANIFEST_URL, Env:\VAST_BOOTSTRAPPER_SIGNATURE_POLICY, Env:\VAST_BOOTSTRAPPER_SIGNER_SUBJECT -ErrorAction SilentlyContinue
 }
 
-Copy-Item -LiteralPath $publishedExe -Destination $OutputExe -Force
-Remove-Item -LiteralPath $PublishDir -Recurse -Force
+$builtExe = Join-Path $TargetDir 'release\vast-updater-bootstrapper.exe'
+if (-not (Test-Path -LiteralPath $builtExe -PathType Leaf)) {
+  throw "Built updater exe missing: $builtExe"
+}
+
+New-Item -ItemType Directory -Path (Split-Path -Parent $OutputExe) -Force | Out-Null
+Copy-Item -LiteralPath $builtExe -Destination $OutputExe -Force
 Write-Host "Built single-file updater: $OutputExe"
 Write-Host "Default manifest URL: $DefaultManifestUrl"

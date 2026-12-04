@@ -8,7 +8,7 @@ const { validateReleaseFileEnv } = require('../../scripts/local-public-release.c
 }
 const sourceCommit = 'a'.repeat(40)
 
-test('1.1.0 Direct release accepts the public 0.6.0 upgrade baseline', () => {
-  assert.doesNotThrow(() => validateReleaseFileEnv({ VAST_PREVIOUS_VERSION: '0.6.0' }, '1.1.0', sourceCommit))
-  assert.throws(() => validateReleaseFileEnv({ VAST_PREVIOUS_VERSION: '0.3.0' }, '1.1.0', sourceCommit))
+test('1.2.0 Direct release accepts the public 1.1.0 upgrade baseline', () => {
+  assert.doesNotThrow(() => validateReleaseFileEnv({ VAST_PREVIOUS_VERSION: '1.1.0' }, '1.2.0', sourceCommit))
+  assert.throws(() => validateReleaseFileEnv({ VAST_PREVIOUS_VERSION: '0.3.0' }, '1.2.0', sourceCommit))
 })

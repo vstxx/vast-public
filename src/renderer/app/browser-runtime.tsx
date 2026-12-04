@@ -38,7 +38,7 @@ export interface BrowserRuntime {
   saveCurrentToReadingList: () => void
   addCurrentBookmark: () => void
   createNoteForActive: (quote?: string) => void
-  runMacro: (macroId: ID, options?: { dryRun?: boolean; allowSensitive?: boolean }) => Promise<{ ok: boolean; message: string }>
+  runMacro: (macroId: ID, options?: { dryRun?: boolean; allowSensitive?: boolean; beforeStep?: () => void }) => Promise<{ ok: boolean; message: string }>
   stopMacro: (macroId?: ID) => void
   toggleSplitView: () => void
   switchToTab: (tabId: ID) => void

@@ -2,7 +2,7 @@
 
 Spec: [BROWSER_FEATURE_PARITY.md](BROWSER_FEATURE_PARITY.md) (P0.01–P0.31, P1.01–P1.33). Behavioural reference: Chrome.
 Branch: `feat/tab-sharing-and-input-locks`, on top of `7cc3d44`. Nothing in this pass is committed.
-Runtime: Electron 45.3.4 with the vast-r2 patch set. Each item says whether it works on the stock runtime or needs the patched one.
+Runtime: Electron 45.5.0 with the electron-45.5.0-vast-r1 patch set (the vast-r2 patches rebased). Each item says whether it works on the stock runtime or needs the patched one.
 
 ## How to read the status table
 

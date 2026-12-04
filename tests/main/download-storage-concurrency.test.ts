@@ -1,6 +1,28 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { tmpdir } from 'node:os'
 import { profileStorageFixture } from '../fixtures/profile-storage.ts'
+
+test('download settings preserve old prompts and explicit choices, including before onboarding completes', async () => {
+  const { storage, cleanup } = await profileStorageFixture()
+  try {
+    const data = await storage.loadData()
+    assert.deepEqual({ ...data.settings.downloads }, { directory: '', askWhereToSave: false })
+
+    const { downloads: _downloads, ...legacySettings } = data.settings
+    const legacy = { ...data, settings: legacySettings, onboarding: { ...data.onboarding, completed: false } }
+    assert.deepEqual({ ...storage.migrateData(legacy).settings.downloads }, { directory: '', askWhereToSave: true })
+
+    const chosen = { directory: tmpdir(), askWhereToSave: false }
+    const saved = await storage.saveRendererData({ ...data, settings: { ...data.settings, downloads: chosen } })
+    assert.deepEqual({ ...saved.settings.downloads }, chosen)
+    const invalid = { ...chosen, directory: 'relative/path' }
+    const sanitized = await storage.saveRendererData({ ...saved, settings: { ...saved.settings, downloads: invalid } })
+    assert.deepEqual({ ...sanitized.settings.downloads }, { directory: '', askWhereToSave: false })
+  } finally {
+    await cleanup()
+  }
+})
 
 test('simultaneous downloads preserve the newest queued renderer settings and main-owned history', async () => {
   const { storage, holdCommit, cleanup } = await profileStorageFixture()

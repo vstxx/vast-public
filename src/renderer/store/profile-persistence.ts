@@ -1,19 +1,21 @@
-import { diffRendererProfile, profileGeneration } from '../../shared/profile-mutations'
+import { applyRendererProfileMutation, diffRendererProfile, profileGeneration } from '../../shared/profile-mutations'
 import { mergeDeferredSessionSnapshots } from '../../shared/session-snapshot-list'
 import type { PersistedData } from '../../shared/types'
 import { useBrowserStore } from './browser-store'
 
 let baseline: PersistedData | undefined
+let detachedProfile = false
 let deferred = false
 let hydrationEpoch = 0
 let deferredRequest: Promise<void> | undefined
 let writeTail: Promise<void> = Promise.resolve()
 
-export async function loadProfile(startup = false): Promise<PersistedData> {
+export async function loadProfile(startup = false, detached = detachedProfile): Promise<PersistedData> {
   await writeTail
   const epoch = ++hydrationEpoch
   const data = await (startup ? window.vast.storage.loadStartup() : window.vast.storage.load())
   if (epoch === hydrationEpoch) {
+    detachedProfile = detached
     baseline = data
     deferred = startup
     deferredRequest = undefined
@@ -50,14 +52,21 @@ export function loadDeferredProfile(): Promise<void> {
 export function flushProfile(capture = () => useBrowserStore.getState().toPersistedData()): Promise<{ ok: boolean; error?: string }> {
   const epoch = hydrationEpoch
   const task = writeTail.then(async () => {
+    if (detachedProfile) return { ok: false, error: 'Profile changes must be saved from a main Vast window.' }
     if (epoch !== hydrationEpoch || !baseline) return { ok: false, error: 'The current profile must finish loading before it can be saved.' }
     await loadDeferredProfile()
     if (epoch !== hydrationEpoch) return { ok: false, error: 'The profile changed before the save was committed.' }
-    const data = capture()
+    let data = capture()
     const change = diffRendererProfile(baseline, data)
     if (Object.keys(change.fields).length || change.removeFields.length || Object.keys(change.collections).length || change.settings.length) {
       const result = await window.vast.storage.commit(change)
       if (!result.ok) return result
+      if (epoch === hydrationEpoch && result.correctedHistory) {
+        const latest = useBrowserStore.getState().toPersistedData().history
+        const pending = diffRendererProfile(data, { ...data, history: latest })
+        data = { ...data, history: result.correctedHistory }
+        useBrowserStore.setState({ history: applyRendererProfileMutation(data, pending).history })
+      }
     }
     if (epoch === hydrationEpoch) baseline = data
     return { ok: true }

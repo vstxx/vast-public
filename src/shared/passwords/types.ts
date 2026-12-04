@@ -1,97 +1,38 @@
-export type SavedPasswordKind = 'form' | 'http-auth'
+// Vast's password manager is deliberately small: it only remembers what a
+// person types into Vast's own sign-in dialog, shown when a site asks for a
+// username and password natively (HTTP Basic or Digest authentication).
+// Website login forms are left to password-manager extensions.
 
-/** A saved login as the manager page lists it. The password never leaves main unless revealed. */
-export interface SavedPassword {
+/** A saved site sign-in as Settings lists it. The password never leaves main. */
+export interface SavedSiteSignIn {
   id: string
-  /** Sign-on origin, e.g. https://accounts.example.com. */
+  /** The site's origin, e.g. https://intranet.example.com. */
   origin: string
-  kind: SavedPasswordKind
-  /** HTTP authentication realm (kind http-auth). */
+  /** The authentication realm the site named, if any. */
   realm?: string
   username: string
-  note?: string
   createdAt: number
   updatedAt: number
   lastUsedAt?: number
-  timesUsed: number
-}
-
-export interface PasswordInsights {
-  /** Ids of entries whose password is weak. */
-  weak: string[]
-  /** Ids of entries whose password is used on more than one site. */
-  reused: string[]
 }
 
 export interface PasswordManagerState {
   /** The operating system can encrypt passwords for Vast. */
   available: boolean
   unavailableReason?: string
-  /** Saving and filling are on: Vast's setting, and no extension turned them off. */
-  enabled: boolean
-  /** A password-manager extension turned off the browser's own manager. */
-  managedByExtension?: { id: string; name: string }
-  items: SavedPassword[]
-  neverSaved: string[]
-  insights: PasswordInsights
+  items: SavedSiteSignIn[]
+  /** Website passwords Vast 1.1.0 saved, kept only to be exported or deleted. */
+  legacyWebsitePasswords: number
 }
 
-export interface ViewportRect {
-  x: number
-  y: number
-  width: number
-  height: number
-}
-
-export type PasswordFieldRole = 'username' | 'password' | 'new-password'
-
-/** Guest preload -> main: a login field got focus or was typed into. */
-export interface PasswordFieldFocus {
-  fieldToken: string
-  role: PasswordFieldRole
-  rect: ViewportRect
-  /** What is typed in the username field, to filter the accounts shown. */
-  typed: string
-  maxLength?: number
-  minLength?: number
-}
-
-export interface PasswordSuggestion {
-  id: string
+/** One website password Vast 1.1.0 saved, in Chrome's CSV shape. */
+export interface LegacyWebsitePassword {
+  name: string
+  url: string
   username: string
-  /** Shown when the login was saved for a related site (another subdomain). */
-  fromOrigin?: string
+  password: string
+  note?: string
 }
-
-/** Main -> browser chrome: the account dropdown under a field. */
-export interface PasswordSuggestionsPayload {
-  sessionId: string
-  webContentsId: number
-  rect: ViewportRect
-  host: string
-  role: PasswordFieldRole
-  suggestions: PasswordSuggestion[]
-  /** A strong password proposed for a new-password field. */
-  generated?: string
-  filter: string
-}
-
-export type PasswordSaveMode = 'save' | 'update'
-
-/** Main -> browser chrome: "Save password?" / "Update password?". */
-export interface PasswordSaveOffer {
-  offerId: string
-  webContentsId: number
-  host: string
-  mode: PasswordSaveMode
-  kind: SavedPasswordKind
-  username: string
-  passwordLength: number
-  /** Already saved (generated passwords are saved without asking). */
-  saved?: boolean
-}
-
-export type PasswordOfferAction = 'save' | 'never' | 'dismiss'
 
 export interface HttpAuthRequest {
   id: string
@@ -104,9 +45,9 @@ export interface HttpAuthRequest {
   insecure: boolean
   username?: string
   password?: string
-  /** The username and password above come from a saved login, which "Forget" deletes. */
+  /** The username and password above come from a saved sign-in, which "Forget" deletes. */
   saved?: boolean
-  /** Vast can save this login (keyring available, saving on, not a proxy). */
+  /** Vast can save this sign-in (keyring available, setting on, not a proxy, not private). */
   canRemember: boolean
 }
 
@@ -122,11 +63,4 @@ export interface ClientCertificateRequest {
   id: string
   host: string
   certificates: ClientCertificateChoice[]
-}
-
-export interface PasswordImportResult {
-  added: number
-  updated: number
-  unchanged: number
-  skipped: number
 }

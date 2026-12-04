@@ -184,11 +184,19 @@ function ActionPromptDialog({ prompt, onResolve }: { prompt: UiPromptPayload; on
         : null
 
   return (
-    <ModalShell onClose={() => closeAction && onResolve(closeAction)} width={prompt.choices?.length && prompt.choiceStyle !== 'list' ? 'max-w-4xl' : 'max-w-lg'} overlayClassName="vast-action-prompt-overlay" topLayer>
+    <ModalShell
+      onClose={() => closeAction && onResolve(closeAction)}
+      width={prompt.choices?.length && prompt.choiceStyle !== 'list' ? 'max-w-4xl' : 'max-w-lg'}
+      overlayClassName="vast-action-prompt-overlay"
+      dismissOnBackdrop={!prompt.requiresExplicitAction}
+      dismissOnEscape={!prompt.requiresExplicitAction}
+      ariaLabel={prompt.title}
+      topLayer
+    >
       <div className="p-5">
         <div className="min-w-0">
           <div className="flex items-center gap-2 text-lg font-semibold tracking-tight text-white">{toneIconElement}{prompt.title}</div>
-          <div className="mt-2 text-sm leading-6 text-white/90">{prompt.message}</div>
+          <div className="mt-2 whitespace-pre-line text-sm leading-6 text-white/90">{prompt.message}</div>
           {prompt.detail && <div className="mt-2 whitespace-pre-wrap text-sm leading-6 text-vast-soft">{prompt.detail}</div>}
           {prompt.input && (
             <input
@@ -267,6 +275,7 @@ function ActionPromptDialog({ prompt, onResolve }: { prompt: UiPromptPayload; on
             <button
               key={action.id}
               type="button"
+              data-autofocus={prompt.tone === 'danger' && action.id === closeAction ? '' : undefined}
               onClick={() => onResolve(action.id, prompt.input && action.id === primaryAction ? inputValue : undefined)}
               className={promptActionStyles(action.tone)}
             >

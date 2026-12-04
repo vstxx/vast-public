@@ -361,7 +361,6 @@ export function NotesPage(): JSX.Element {
                     ariaLabel="Workspace"
                     className="mt-1 w-full"
                     buttonClassName="h-10 min-h-10"
-                    align="start"
                   />
                 </div>
               </div>

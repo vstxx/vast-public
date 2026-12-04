@@ -630,7 +630,7 @@ async function setSelectByLabel(session, labelText, value) {
   const quotedLabel = JSON.stringify(labelText)
   const quotedValue = JSON.stringify(value)
   const usedNative = await session.evaluate(`(() => {
-    const label = [...document.querySelectorAll('label')].find((item) => item.innerText.includes(${quotedLabel}));
+    const label = [...document.querySelectorAll('label')].find((item) => item.textContent.includes(${quotedLabel}));
     const select = label?.querySelector('select');
     if (select) {
       select.value = ${quotedValue};
@@ -675,7 +675,7 @@ async function setSelectByLabel(session, labelText, value) {
 async function setCheckboxByLabel(session, labelText, checked) {
   const quotedLabel = JSON.stringify(labelText)
   await session.evaluate(`(() => {
-    const label = [...document.querySelectorAll('label')].find((item) => item.innerText.includes(${quotedLabel}));
+    const label = [...document.querySelectorAll('label')].find((item) => item.textContent.includes(${quotedLabel}));
     const checkbox = label?.querySelector('input[type="checkbox"]');
     if (!checkbox) throw new Error('Checkbox not found for label: ' + ${quotedLabel});
     if (checkbox.checked !== ${checked ? 'true' : 'false'}) checkbox.click();
@@ -686,7 +686,7 @@ async function setCheckboxByLabel(session, labelText, checked) {
 async function setNumberInputByLabel(session, labelText, value) {
   const quotedLabel = JSON.stringify(labelText)
   await session.evaluate(`(() => {
-    const label = [...document.querySelectorAll('label')].find((item) => item.innerText.includes(${quotedLabel}));
+    const label = [...document.querySelectorAll('label')].find((item) => item.textContent.includes(${quotedLabel}));
     const input = label?.querySelector('input[type="number"]');
     if (!input) throw new Error('Number input not found for label: ' + ${quotedLabel});
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
@@ -1298,7 +1298,7 @@ async function main() {
     })
     await waitFor(
       session,
-      'document.body.innerText.includes("BUILT-IN PDF") && document.body.innerText.includes("vast-local-open.pdf") && document.body.innerText.includes("Ready")',
+      'document.body.innerText.toLowerCase().includes("built-in pdf") && document.body.innerText.includes("vast-local-open.pdf") && document.body.innerText.includes("Ready")',
       'Windows local PDF file activation',
       30_000
     )
@@ -1323,7 +1323,7 @@ async function main() {
     await session.send('Input.dispatchDragEvent', { type: 'drop', ...dropPoint, data: dragData })
     await waitFor(
       session,
-      'document.body.innerText.includes("BUILT-IN PDF") && document.body.innerText.includes("vast-local-open.pdf") && document.body.innerText.includes("Ready")',
+      'document.body.innerText.toLowerCase().includes("built-in pdf") && document.body.innerText.includes("vast-local-open.pdf") && document.body.innerText.includes("Ready")',
       'local PDF dropped on the omnibar',
       30_000
     )
@@ -1345,7 +1345,7 @@ async function main() {
       await setAddress(session, `http://127.0.0.1:${localServerPort}/viewer.pdf`)
       await waitFor(
         session,
-        'document.body.innerText.includes("BUILT-IN PDF") && document.body.innerText.includes("vast-smoke.pdf") && document.body.innerText.includes("Ready")',
+        'document.body.innerText.toLowerCase().includes("built-in pdf") && document.body.innerText.includes("vast-smoke.pdf") && document.body.innerText.includes("Ready")',
         'PDF navigation after a download',
         30_000
       )
@@ -1365,7 +1365,7 @@ async function main() {
     await executeInActiveWebview(session, 'document.querySelector("#secure-pdf").click(); true')
     await waitFor(
       session,
-      'document.body.innerText.includes("BUILT-IN PDF") && document.body.innerText.includes("authenticated-session.pdf") && document.body.innerText.includes("Ready")',
+      'document.body.innerText.toLowerCase().includes("built-in pdf") && document.body.innerText.includes("authenticated-session.pdf") && document.body.innerText.includes("Ready")',
       'session-bound PDF viewer',
       30_000
     )
@@ -1381,7 +1381,7 @@ async function main() {
     await setAddress(session, `http://127.0.0.1:${localServerPort}/viewer.pdf`)
     await waitFor(
       session,
-      'document.body.innerText.includes("BUILT-IN PDF") && document.body.innerText.includes("vast-smoke.pdf") && document.body.innerText.includes("Ready")',
+      'document.body.innerText.toLowerCase().includes("built-in pdf") && document.body.innerText.includes("vast-smoke.pdf") && document.body.innerText.includes("Ready")',
       'direct omnibar PDF navigation',
       30_000
     )
@@ -1507,7 +1507,7 @@ async function main() {
     await session.evaluate(`[
       ...document.querySelectorAll('[data-settings-search-result]')
     ].find((item) => item.getAttribute('data-settings-search-result') === 'Microphone')?.click()`)
-    await waitFor(session, `document.getElementById('Site Data')?.querySelector('.settings-search-highlight')?.innerText.includes('Microphone')`, 'direct settings search result highlight')
+    await waitFor(session, `document.getElementById('Site Data')?.querySelector('.settings-search-highlight')?.textContent.includes('Microphone')`, 'direct settings search result highlight')
     record('settings search catalog', 'function names, English and Polish synonyms, reordered words, typo tolerance, and direct result navigation work')
     await session.screenshot('00-settings-search-powerful')
     session.close()
@@ -2416,13 +2416,15 @@ async function main() {
   await setNumberInputByLabel(session, 'Memory target (best effort)', 1536)
   await waitForStorage(session, '(data) => data.settings.advanced.ramLimitMb === 1536', 'RAM limit setting persisted')
   assert(await session.evaluate(`![...document.querySelectorAll('label')].some((label) => label.textContent.trim() === 'Ad blocker')`), 'Removed native ad blocker control must not return; extension filtering has its own E2E gate.')
-  await setCheckboxByLabel(session, 'Fake browsing history', true)
+  await setSelectByLabel(session, 'Workspace history', 'cover')
   await waitForStorage(
     session,
-    '(data) => data.settings.privacy.fakeHistoryEnabled === true && data.history.length >= 10 && data.history.some((entry) => entry.url.includes("booking.com") || entry.url.includes("facebook.com")) && !data.history.some((entry) => entry.url.includes("127.0.0.1"))',
-    'fake history setting populated plausible history'
+    '(data) => data.workspaces.find((item) => item.id === data.activeWorkspaceId)?.historyPolicy?.mode === "cover" && data.history.some((entry) => entry.url.includes("127.0.0.1")) && !data.history.some((entry) => entry.id.startsWith("cover-"))',
+    'cover history preserved recorded entries'
   )
-  record('settings', 'modal opens, privacy settings persist, and fake history replaces real history')
+  await setSelectByLabel(session, 'Workspace history', 'record')
+  await waitForStorage(session, '(data) => data.workspaces.find((item) => item.id === data.activeWorkspaceId)?.historyPolicy?.mode === "record"', 'history recording resumes')
+  record('settings', 'modal opens, privacy settings persist, and Cover History is reversible')
 
   await setSelectByLabel(session, 'Theme', 'light')
   await waitForStorage(session, '(data) => data.settings.theme === "light"', 'light theme persisted')
@@ -2548,7 +2550,8 @@ async function main() {
 
   await openCommand(session, 'Open settings')
   await clickByText(session, 'Open settings')
-  await waitFor(session, 'document.body.innerText.includes("Network Devices") && document.body.innerText.includes("Active local probing")', 'network settings visible')
+  // textContent: settings sections off screen skip rendering (content-visibility: auto).
+  await waitFor(session, 'document.body.textContent.includes("Network Devices") && document.body.textContent.includes("Active local probing")', 'network settings visible')
   await setCheckboxByLabel(session, 'Active local probing', true)
   await waitForStorage(session, '(data) => data.settings.network.activeProbing === true', 'network active probing persisted')
   await setCheckboxByLabel(session, 'Active local probing', false)
@@ -2594,14 +2597,25 @@ async function main() {
   await clickHorizontalBrowserTools(session)
   await clickByText(session, 'Notes')
   await waitFor(session, 'Boolean(document.querySelector("[data-testid=\\"notes-page\\"]"))', 'notes page visible')
+  const workspaceSelect = '[data-testid="notes-page"] [data-vast-select="Workspace"] button'
+  const visibleWorkspaceDropdown = await session.evaluate(`(() => {
+    const button = document.querySelector(${JSON.stringify(workspaceSelect)});
+    if (!button) return false;
+    button.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+    return true;
+  })()`)
+  assert(visibleWorkspaceDropdown, 'Notes workspace dropdown did not expose the shared Vast control.')
+  await waitFor(session, `(() => {
+    const rect = document.querySelector(${JSON.stringify(workspaceSelect)})?.getBoundingClientRect();
+    return rect && rect.top >= 0 && rect.bottom <= innerHeight && rect.left >= 0 && rect.right <= innerWidth;
+  })()`, 'workspace dropdown trigger scrolled into the viewport')
   const openedWorkspaceDropdown = await session.evaluate(`(() => {
-    const control = document.querySelector('[data-testid="notes-page"] [data-vast-select="Workspace"]');
-    const button = control?.querySelector('button');
+    const button = document.querySelector(${JSON.stringify(workspaceSelect)});
     if (!button) return false;
     button.click();
     return true;
   })()`)
-  assert(openedWorkspaceDropdown, 'Notes workspace dropdown did not expose the shared Vast control.')
+  assert(openedWorkspaceDropdown, 'Notes workspace dropdown trigger disappeared after scrolling.')
   await waitFor(session, 'Boolean(document.querySelector(\'[role="listbox"][aria-label="Workspace"]\'))', 'workspace dropdown menu')
   try {
     await waitFor(session, `(() => {

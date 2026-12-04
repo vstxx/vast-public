@@ -102,11 +102,11 @@ site permissions, and revocation in Site Data. About one week. **P1.**
 
 | Feature | Chrome | Vast | Priority |
 |---|---|---|---|
-| HTTP Basic/Digest auth (`login` event) | Sign-in dialog | ✅ Vast's sign-in dialog (realm, not-private warning, proxies), filled from and saved to the password manager (e2e) | Done |
+| HTTP Basic/Digest auth (`login` event) | Sign-in dialog | ✅ Vast's sign-in dialog (realm, not-private warning, proxies), "Remember" saves a sign-in once it worked and fills it next time; Forget, and a list with Delete in Settings > Security (e2e) | Done |
 | Client certificates (`select-client-certificate`) | Chooser | ✅ Certificate chooser (subject, issuer, expiry); the choice is remembered for the site until restart. No end-to-end test (needs a client certificate) | Done |
 | Certificate errors (`certificate-error`) | Interstitial with "Proceed (unsafe)" | ❌ The load just fails, with no explanation and no override | P1 |
 | Safe Browsing (phishing/malware) | Built in | ❌ Electron has none (Vast blocks trackers, not malware) | P1 |
-| Password manager | Save, fill, generate, breach check | ✅ Built in (e2e): save/update offers after a working login, account dropdown drawn by the browser, generated passwords on sign-up, `vast://passwords` with Windows Hello re-auth, CSV import/export, weak/reused checkup, "Never" list, encrypted with safeStorage. Turned off when a password-manager extension takes over through `chrome.privacy`. Still missing: logins inside cross-origin iframes, the Credential Management API (`navigator.credentials.get({ password })`), FedCM, and a compromised-password (breach) check | P2 for the rest |
+| Password manager | Save, fill, generate, breach check | Product decision (1.2.0): Vast does not save or fill passwords on web pages; password-manager extensions (Bitwarden, Proton Pass, iCloud Passwords) own website logins. Vast's own manager only remembers sign-ins typed into its native sign-in dialog (HTTP Basic/Digest, row above). Website passwords saved by 1.1.0 can be exported to CSV (Windows Hello re-auth) and deleted from Settings | Won't do |
 | Passkeys / WebAuthn | Full UI | 🟡 **verify**. Windows uses the Windows Hello dialog; Linux has no authenticator UI, so security-key PIN entry likely fails. | P1 |
 | Address and card autofill | Yes | ❌ | P2 |
 | Payment Request | Yes | ❌ | P3 |

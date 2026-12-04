@@ -10,7 +10,7 @@ const root = join(__dirname, '..', '..')
 const verifier = join(root, 'scripts', 'verify-update-archive.ps1')
 const version = '9.8.7'
 const required = {
-  'Updater/VastUpdater.ps1': Buffer.from('# updater'),
+  'Updater/vast-updater.exe': Buffer.from('native updater'),
   'Updater/updater.config.json': Buffer.from('{}'),
   [`Vast-${version}/win-unpacked/Vast.exe`]: Buffer.from('exe'),
   [`Vast-${version}/win-unpacked/resources/app.asar`]: Buffer.from('asar'),

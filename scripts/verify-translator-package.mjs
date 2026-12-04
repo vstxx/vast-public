@@ -4,7 +4,7 @@ import { readFile, readdir } from 'node:fs/promises'
 import { resolve, relative, sep } from 'node:path'
 import { parseCreateExtension, validatePublisherPackage } from '../extensions-hub/src/validation.ts'
 
-const archive = resolve('artifacts/Translator-for-Vast-1.0.0.vext')
+const archive = resolve('artifacts/Translator-for-Vast-1.0.1.vext')
 const dist = resolve('resources/first-party-extensions/translator-for-vast/dist')
 const id = 'oaamgecaoemplhkceohcpahaeampndpj'
 const publisher = 'publisher_7b1e2c9f4a806d3e5b709c12'

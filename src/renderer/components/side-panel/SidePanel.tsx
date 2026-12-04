@@ -26,14 +26,17 @@ import {
   X
 } from 'lucide-react'
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { playMove, PresenceContext, useMotionRef } from '../../lib/motion'
 import { INTERNAL_NEW_TAB_URL } from '../../../shared/constants'
+import { generateCoverHistory } from '../../../shared/cover-history'
+import { DEFAULT_COVER_HISTORY, workspaceHistoryMode, type CoverHistorySettings } from '../../../shared/history-policy'
 import type { BookmarkFolder, SidePanelView } from '../../../shared/types'
 import { useBrowserRuntime } from '../../app/browser-runtime'
 import { formatBytes, formatRelativeTime } from '../../lib/format'
-import { useBrowserStore, selectActiveTab, selectActiveWorkspace } from '../../store/browser-store'
+import { useBrowserStore, selectActiveTab, selectActiveWorkspace, selectVisibleRecordedHistory } from '../../store/browser-store'
 import { HISTORY_RANGES, historyHost, historyMatchesQuery } from '../../lib/history-deletion'
-import { confirmClearAllHistory, deleteHistory } from '../../lib/history-actions'
+import { confirmClearAllHistory, deleteHistory, newCoverGeneration, saveWorkspaceHistoryPolicy } from '../../lib/history-actions'
 import { Favicon } from '../ui/Favicon'
 import { IconButton } from '../ui/IconButton'
 import { VastButton } from '../ui/VastButton'
@@ -41,6 +44,7 @@ import { useVastConfirm } from '../ui/useVastConfirm'
 import { VastSelect } from '../ui/VastSelect'
 import { VirtualRows } from '../ui/VirtualRows'
 import { useExtensionContributions } from '../../extensions/extension-runtime'
+import googleFavicon from '../../../../assets/logos/onboarding/google.png'
 
 const views: Array<{ id: SidePanelView; title: string; icon: typeof NotebookPen }> = [
   { id: 'notes', title: 'Notes', icon: NotebookPen },
@@ -659,9 +663,102 @@ const historyKey = (entry: HistoryEntryModel): string => entry.id
 const historyEstimate = (): number => 52 + 12
 const historyGap = (): number => 12
 
+const coverFavicons = import.meta.glob<string>('../../../../assets/cover-favicons/*.png', {
+  eager: true,
+  import: 'default',
+  query: '?no-inline'
+})
+const coverFaviconAliases = new Map([
+  ['pl.wikipedia.org', 'en.wikipedia.org'],
+  ['pl.khanacademy.org', 'khanacademy.org'],
+  ['pythontutor.com', 'docs.python.org']
+])
+
+function coverFavicon(url: string): string | undefined {
+  const host = historyHost(url)
+  if (host === 'google.com') return googleFavicon
+  const iconHost = coverFaviconAliases.get(host) ?? host
+  return coverFavicons[`../../../../assets/cover-favicons/${iconHost}.png`]
+}
+
 function HistoryPanel(): JSX.Element {
+  const [workspaceId, mode, cover] = useBrowserStore(useShallow((state) => {
+    const workspace = selectActiveWorkspace(state)
+    return [workspace?.id, workspaceHistoryMode(workspace, state.settings.privacy.disableHistory), workspace?.historyPolicy?.cover] as const
+  }))
+  const preview = useBrowserStore((state) => state.coverHistoryPreview)
+  if (workspaceId && preview?.workspaceId === workspaceId) {
+    return <CoverHistoryPanel key={workspaceId + '-preview'} workspaceId={workspaceId} settings={preview.settings} preview />
+  }
+  if (workspaceId && mode === 'cover') {
+    return <CoverHistoryPanel key={workspaceId} workspaceId={workspaceId} settings={cover ?? DEFAULT_COVER_HISTORY} />
+  }
+  if (mode === 'off') return <EmptyPanel icon={History} text="History recording is off in this workspace." />
+  return <RecordedHistoryPanel />
+}
+
+function CoverHistoryPanel({ workspaceId, settings, preview = false }: {
+  workspaceId: string
+  settings: CoverHistorySettings
+  preview?: boolean
+}): JSX.Element {
   const runtime = useBrowserRuntime()
-  const history = useBrowserStore((state) => state.history)
+  const disableFavicons = useBrowserStore((state) => state.settings.privacy.disableFavicons)
+  const [query, setQuery] = useState('')
+  const [saving, setSaving] = useState(false)
+  const history = useMemo(() => generateCoverHistory(workspaceId, settings), [workspaceId, settings])
+  const visible = useMemo(() => history.filter((entry) => historyMatchesQuery(entry, query)), [history, query])
+  const save = async (generation: CoverHistorySettings['generation']): Promise<void> => {
+    setSaving(true)
+    try { await saveWorkspaceHistoryPolicy(workspaceId, { mode: 'cover', cover: { ...settings, generation } }) } finally { setSaving(false) }
+  }
+
+  const rowContent = (entry: HistoryEntryModel): JSX.Element => (
+    <>
+      <Favicon url={entry.url} favicon={disableFavicons ? undefined : coverFavicon(entry.url)} title={entry.title} className="shrink-0" />
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-sm text-white">{entry.title}</div>
+        <div className="truncate text-xs text-vast-soft">{entry.url}</div>
+      </div>
+      <time className="text-[11px] text-vast-soft" title={new Date(entry.lastVisitedAt).toLocaleString()}>{formatRelativeTime(entry.lastVisitedAt)}</time>
+    </>
+  )
+
+  return (
+    <div className="space-y-3">
+      <h3 className="text-sm font-semibold text-white">{preview ? 'Cover history preview' : 'Cover history'}</h3>
+      <div className="flex flex-wrap gap-2">
+        {preview ? (
+          <>
+            <VastButton size="sm" disabled={saving} onClick={() => void save(settings.generation)}>Use cover history</VastButton>
+            <VastButton size="sm" variant="quiet" disabled={saving} onClick={() => useBrowserStore.setState({ coverHistoryPreview: undefined })}>Close preview</VastButton>
+          </>
+        ) : (
+          <>
+            <VastButton size="sm" disabled={saving} onClick={() => { setQuery(''); void save(newCoverGeneration()) }}>{settings.generation ? 'Regenerate' : 'Generate'}</VastButton>
+            {settings.generation && <VastButton size="sm" variant="quiet" disabled={saving} onClick={() => { setQuery(''); void save(null) }}>Clear cover</VastButton>}
+          </>
+        )}
+      </div>
+      {history.length > 0 && <PanelSearch value={query} onChange={setQuery} placeholder="Search cover history" />}
+      {visible.length === 0 ? (
+        <EmptyPanel icon={History} text={history.length ? 'No history matches this search.' : 'Cover history is empty.'} />
+      ) : (
+        <VirtualRows items={visible} getKey={historyKey} estimateHeight={historyEstimate} rowGap={historyGap} renderRow={(entry) => preview ? (
+          <div className="flex w-full items-center gap-3 px-2 py-2">{rowContent(entry)}</div>
+        ) : (
+          <button type="button" className="flex w-full items-center gap-3 rounded-control px-2 py-2 text-left hover:bg-white/6" onClick={() => runtime.openUrlInNewTab(entry.url)}>
+            {rowContent(entry)}
+          </button>
+        )} />
+      )}
+    </div>
+  )
+}
+
+function RecordedHistoryPanel(): JSX.Element {
+  const runtime = useBrowserRuntime()
+  const history = useBrowserStore(selectVisibleRecordedHistory)
   const workspaceCount = useBrowserStore((state) => state.workspaces.length)
   const activeWorkspaceId = useBrowserStore((state) => state.activeWorkspaceId)
   const openContextMenu = useBrowserStore((state) => state.openContextMenu)

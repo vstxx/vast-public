@@ -1,61 +1,82 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 
-const read = (path: string): string => readFileSync(new URL(path, import.meta.url), 'utf8')
-const service = read('../../../src/main/passwords/password-service.ts')
-const ipc = read('../../../src/main/ipc/passwords.ts')
-const reauth = read('../../../src/main/passwords/password-reauth.ts')
-const forms = read('../../../src/preload/password-forms.ts')
-const suggestions = read('../../../src/renderer/components/passwords/PasswordSuggestions.tsx')
+// Vast's password manager is only for sites that ask for a username and
+// password natively (HTTP Basic or Digest) through Vast's own sign-in dialog.
+// These checks keep it from growing back into a website form manager.
 
-test('only a browser tab\'s main frame on an http(s) page talks to the password manager', () => {
-  const guard = service.slice(service.indexOf('private guestOrigin('), service.indexOf('private withGuest('))
-  assert.match(guard, /isRegisteredBrowserTab\(contents\)/)
-  assert.match(guard, /event\.senderFrame !== contents\.mainFrame/)
-  assert.match(guard, /signonOrigin\(event\.senderFrame\.url\)/)
-})
+const root = fileURLToPath(new URL('../../../', import.meta.url))
+const read = (path: string): string => readFileSync(join(root, path), 'utf8')
+const signIns = read('src/main/passwords/site-sign-in-service.ts')
+const certificates = read('src/main/passwords/client-certificate-service.ts')
+const manager = read('src/main/passwords/password-manager.ts')
+const ipc = read('src/main/ipc/passwords.ts')
+const reauth = read('src/main/passwords/password-reauth.ts')
+const guestPreload = read('src/preload/guest.ts')
 
-test('a password is sent to a page only for the account picked, on the site it was offered for', () => {
-  const accept = service.slice(service.indexOf('async accept('), service.indexOf('setPopupState('))
-  assert.match(accept, /this\.ownerOf\(contents\)\?\.webContents !== host/, 'only the window that showed the list can answer it')
-  assert.match(accept, /signonOrigin\(contents\.getURL\(\)\) !== session\.origin/, 'the page must still be on that origin')
-  assert.match(accept, /!session\.accountIds\.has\(choice\)/, 'only accounts that were offered')
-  assert.match(accept, /matchOrigins\(entry\.origin, session\.origin, getDomain\)/)
-  // The page never receives the list of saved accounts.
-  assert.doesNotMatch(forms, /suggestions|accountIds/)
-  assert.match(suggestions, /window\.vast\.passwords\.accept\(session, item\.id\)/)
-})
+function sources(dir: string): string[] {
+  return readdirSync(join(root, dir), { withFileTypes: true }).flatMap((entry) => {
+    const path = `${dir}/${entry.name}`
+    if (entry.isDirectory()) return sources(path)
+    return /\.(ts|tsx)$/.test(entry.name) ? [path] : []
+  })
+}
 
-test('pages cannot fake input: only trusted events count as typing or submitting', () => {
-  assert.match(forms, /if \(!\(event\.target instanceof HTMLInputElement\) \|\| !event\.isTrusted\) return/)
-  assert.match(forms, /if \(event\.isTrusted && event\.target instanceof Element\) submit\(event\.target\)/)
-  assert.match(forms, /if \(!event\.isTrusted\) return/)
-})
-
-test('revealing, copying, editing and exporting passwords confirm the person first', () => {
-  for (const channel of ['vast:passwords:reveal', 'vast:passwords:update', 'vast:passwords:export']) {
-    const start = ipc.indexOf(`handle('${channel}'`)
-    const body = ipc.slice(start, ipc.indexOf("handle('", start + 10))
-    assert.match(body, /await verify\(/, `${channel} verifies`)
+test('web pages never talk to the password manager', () => {
+  assert.doesNotMatch(guestPreload, /password/i, 'the guest preload has no password code')
+  for (const file of ['src/preload/password-forms.ts', 'src/preload/credential-form-parser.ts']) assert.equal(existsSync(join(root, file)), false, `${file} is gone`)
+  for (const file of sources('src')) {
+    const text = read(file)
+    assert.doesNotMatch(text, /vast:passwords:(field|submitted|username|evidence|page|popup-key|suggestions|offer|accept)/, `${file} has no website form channel`)
+    assert.doesNotMatch(text, /ipcMain\.on\('vast:passwords:/, `${file} listens to no page messages for passwords`)
   }
-  const copy = ipc.slice(ipc.indexOf("handle('vast:passwords:copy'"), ipc.indexOf("handle('vast:passwords:add'"))
-  assert.match(copy, /verify\('Vast wants to copy a saved password\.'/)
+})
+
+test('the manager only answers the browser\'s native sign-in requests', () => {
+  assert.match(signIns, /app\.on\('login', \(event, contents, details, authInfo, callback\) => \{\s+if \(!contents \|\| contents\.isDestroyed\(\) \|\| !isRegisteredBrowserTab\(contents\)\) return\s+event\.preventDefault\(\)/)
+  assert.match(certificates, /app\.on\('select-client-certificate', \(event, contents, url, certificates, callback\) => \{\s+if \(!contents \|\| contents\.isDestroyed\(\) \|\| certificates\.length === 0\) return\s+event\.preventDefault\(\)/)
+})
+
+test('"Remember" saves only a sign-in that worked, never a proxy or private one', () => {
+  assert.match(signIns, /const usable = this\.store\.status\(\)\.available && this\.policy\.enabled\(\) && !authInfo\.isProxy/)
+  assert.match(signIns, /const canRemember = usable && isDurableSession\(contents\.session\)/)
+  assert.match(signIns, /remember: answer\.remember === true && pending\.request\.canRemember/)
+  assert.match(signIns, /if \(this\.submitted\.get\(contentsId\) !== submitted\) return/, 'a new challenge in the failure window means the password was wrong')
+  assert.match(signIns, /if \(!submitted\.remember \|\| !submitted\.durable/)
+})
+
+test('a password-manager extension does not switch the sign-in dialog off', () => {
+  assert.doesNotMatch(manager, /extensionController|passwordSavingController|passwordManagerController|extensionManager/)
+  assert.doesNotMatch(signIns, /extension/i)
+  for (const file of sources('src/main/extensions')) assert.doesNotMatch(read(file), /passwordSavingController|passwordManagerController/, file)
+})
+
+test('only the window that showed a dialog can answer it or forget its sign-in', () => {
+  const forget = signIns.slice(signIns.indexOf('async forget('), signIns.indexOf('async resolve('))
+  assert.match(forget, /ownerWindowOf\(contents\)\?\.webContents !== host/)
+  assert.match(forget, /entry\.origin !== pending\.origin \|\| \(entry\.realm \?\? ''\) !== \(pending\.realm \?\? ''\)/)
+  const resolve = signIns.slice(signIns.indexOf('async resolve('), signIns.indexOf('private async succeeded('))
+  assert.match(resolve, /ownerWindowOf\(contents\)\?\.webContents !== host/)
+})
+
+test('saved passwords never reach the renderer except to prefill their own dialog', () => {
+  for (const channel of ['reveal', 'copy', 'add', 'update', 'import', 'set-never']) {
+    assert.doesNotMatch(ipc, new RegExp(`handle\\('vast:passwords:${channel}'`), `no ${channel} channel`)
+  }
+  assert.match(ipc, /handle\('vast:passwords:export-legacy'/)
+})
+
+test('exporting the website passwords Vast 1.1.0 saved confirms the person first', () => {
+  const body = ipc.slice(ipc.indexOf("handle('vast:passwords:export-legacy'"), ipc.indexOf("handle('vast:passwords:remove-legacy'"))
+  assert.match(body, /await reauth\.verify\(/)
   // Falling back to an in-app confirmation is allowed only when Windows says it cannot verify.
-  assert.match(ipc, /if \(outcome === 'unavailable' && fallbackConfirmed === true\) return \{ ok: true \}/)
+  assert.match(body, /if \(outcome === 'cancelled' \|\| \(outcome === 'unavailable' && fallbackConfirmed !== true\)\) return \{ ok: false, reauth: outcome \}/)
+  assert.ok(body.indexOf('reauth.verify') < body.indexOf('store.exportLegacy'), 'verification comes before decrypting')
 })
 
 test('the test-only reauth bypass needs the internal test harness and a test profile', () => {
   assert.match(reauth, /if \(!__VAST_INCLUDE_INTERNAL_TEST_HARNESS__ \|\| !process\.env\.VAST_TEST_USER_DATA_DIR\) return undefined/)
-})
-
-test('a browser extension that took over password saving turns Vast\'s manager off', () => {
-  const manager = read('../../../src/main/passwords/password-manager.ts')
-  assert.match(manager, /offerToSave: async \(contents: WebContents\) => isDurableSession\(contents\.session\) && options\.settings\(\)\.passwords\.offerToSave && !await options\.extensionController\(contents\.session\)/)
-  assert.match(manager, /autofill: async \(contents: WebContents\) => options\.settings\(\)\.passwords\.autofill && !await options\.extensionController\(contents\.session\)/)
-})
-
-test('site sign-in dialogs and client certificates are handled by Vast, not auto-answered', () => {
-  assert.match(service, /app\.on\('login', \(event, contents, details, authInfo, callback\) => \{/)
-  assert.match(service, /app\.on\('select-client-certificate', \(event, contents, url, certificates, callback\) => \{\s+if \(!contents \|\| contents\.isDestroyed\(\) \|\| certificates\.length === 0\) return\s+event\.preventDefault\(\)/)
 })

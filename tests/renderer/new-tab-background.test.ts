@@ -21,7 +21,7 @@ test('New Tab owns one six-option background setting independently of global app
     assert.match(typesSource, new RegExp(`'${background}'`))
     assert.match(settingsSource, new RegExp(`value: '${background}'`))
   }
-  assert.match(defaultsSource, /newTab:\s*{\s*background: 'space-black'/s)
+  assert.match(defaultsSource, /newTab:\s*{\s*background: 'adaptive'/s)
   assert.doesNotMatch(typesSource, /backgroundStyle/)
   assert.doesNotMatch(defaultsSource, /backgroundStyle/)
   assert.doesNotMatch(appSource, /data-appearance-bg|backgroundStyle/)

@@ -6,7 +6,7 @@ on:
       expected_version:
         description: Exact package version to publish as an unsigned release
         required: true
-        default: 1.1.0
+        default: 1.2.4
         type: string
       publish:
         description: Publish the verified candidate (false only builds and verifies)
@@ -51,13 +51,14 @@ jobs:
       VAST_PUBLIC_UNSIGNED_RELEASE: '1'
       VAST_UNSIGNED_RELEASE_ACK: ${{ inputs.risk_ack }}
       VAST_RELEASE_REPO: vstxx/vast-public
-      VAST_PREVIOUS_VERSION: 0.6.0
-      VAST_PREVIOUS_RELEASE_BASE_URL: https://github.com/vstxx/vast-public/releases/download/v0.6.0
+      VAST_PREVIOUS_VERSION: 1.1.0
+      VAST_PREVIOUS_RELEASE_BASE_URL: https://github.com/vstxx/vast-public/releases/download/v1.1.0
       VAST_PREVIOUS_SIGNATURE_POLICY: unsigned
       VAST_CURRENT_SIGNATURE_POLICY: unsigned
       VAST_UPDATE_ENABLED: '1'
       VAST_RELAY_ENABLED: '1'
       VAST_RELAY_ENVIRONMENT: production
+      VAST_VERIFY_LINUX_ASSETS: '1'
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
 
     steps:
@@ -147,9 +148,6 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-update-archive.ps1 -ArchivePath "release/Downloads/Vast-$version-update.zip" -Version $version -ExtractRuntimeTo "release/Vast-$version/win-unpacked"
-      - name: Stage canonical updater sources for resumed release audit
-        if: inputs.resume_run_id != ''
-        run: npm run updater:stage
       - name: Install exact dependencies
         run: |
           $ErrorActionPreference = 'Stop'
@@ -181,7 +179,6 @@ jobs:
           npm run build:signer --prefix extensions-hub
           npm run test:extensions:e2e
           npm run test:extensions:native-e2e
-          npm run updater:stage
           npm run test:updater
           npm run release:audit
           npm run release:check
@@ -221,7 +218,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
           powershell -NoProfile -ExecutionPolicy Bypass -File tests/windows-clean-uninstall.test.ps1 -InstallerPath "release/Installer/Vast-Setup-$version.exe"
-      - name: Verify real public 0.6.0 to local candidate upgrade
+      - name: Verify real public 1.1.0 to local candidate upgrade
         if: inputs.resume_run_id == ''
         shell: pwsh
         run: |
@@ -260,6 +257,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/private-release-candidate.cjs store
 
+      - name: Require immutable releases on the production repository
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ secrets.VAST_RELEASE_TOKEN }}
+        run: node scripts/immutable-release-guard.cjs setting
       - name: Publish matching public source snapshot and immutable tag
         if: inputs.publish
         shell: pwsh
@@ -282,10 +284,10 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
           $notes = Join-Path $env:RUNNER_TEMP 'vast-unsigned-release-notes.md'
-          $releaseDetailsPath = 'docs/PUBLIC_RELEASE_1.1.0.md'
-          if (-not (Test-Path -LiteralPath $releaseDetailsPath)) { throw "Missing release notes: $releaseDetailsPath" }
-          $releaseDetails = Get-Content -Raw -Encoding utf8 'docs/PUBLIC_RELEASE_1.1.0.md'
-          if ($releaseDetails.Contains('RELEASE_NOTES_DRAFT')) { throw 'Complete the 1.1.0 release notes before publication.' }
+          $releaseDetailsPath = "docs/PUBLIC_RELEASE_$version.md"
+          if (-not (Test-Path -LiteralPath $releaseDetailsPath -PathType Leaf)) { throw "Missing release notes: $releaseDetailsPath" }
+          $releaseDetails = Get-Content -Raw -Encoding utf8 -LiteralPath $releaseDetailsPath
+          if ($releaseDetails.Contains('RELEASE_NOTES_DRAFT')) { throw "Complete the $version release notes before publication." }
           @(
             "# Vast $version — PUBLIC UNSIGNED RELEASE",
             "",
@@ -300,7 +302,7 @@ jobs:
           ) | Set-Content -LiteralPath $notes -Encoding utf8
           node scripts/publish-release-assets.cjs $notes
       - name: Attach the verified Linux AppImage from the same candidate run
-        if: inputs.publish && env.VAST_RELEASE_ALREADY_PUBLIC != 'true'
+        if: inputs.publish
         shell: pwsh
         env:
           CANDIDATE_TOKEN: ${{ github.token }}
@@ -330,6 +332,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.VAST_RELEASE_TOKEN }}
         run: npm run release:verify:published
+      - name: Confirm the published release is immutable
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ secrets.VAST_RELEASE_TOKEN }}
+        run: node scripts/immutable-release-guard.cjs release
 
       - name: Remove private candidate only after verified public publication
         if: inputs.publish

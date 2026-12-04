@@ -1,5 +1,5 @@
 const { spawnSync } = require('node:child_process')
-const { copyFileSync, mkdirSync, readdirSync, renameSync, unlinkSync } = require('node:fs')
+const { copyFileSync, mkdirSync, readdirSync, renameSync, unlinkSync, utimesSync } = require('node:fs')
 const { basename, dirname, join } = require('node:path')
 
 const root = join(__dirname, '..')
@@ -10,6 +10,9 @@ function nativeHelper(name) {
 
 const backupHelper = nativeHelper('vast-backup')
 const profileHelper = nativeHelper('vast-profile')
+const agentHelper = nativeHelper('vast-agent')
+// Installs Direct updates in place; Windows only.
+const updaterHelper = nativeHelper('vast-updater')
 
 function cargo(name, args, capture = false) {
   const manifest = join(root, 'tools', name, 'Cargo.toml')
@@ -24,7 +27,8 @@ function cargo(name, args, capture = false) {
 
 function buildNativeHelper({ name, executable, buildDirectory }) {
   const target = join(root, '.vast-build', name + '-cargo')
-  cargo(name, ['build', '--release', '--target-dir', target])
+  // Only the helper itself: tools/vast-updater also builds the release bootstrapper.
+  cargo(name, ['build', '--release', '--bin', name, '--target-dir', target])
   const toolchain = spawnSync('rustc', ['-vV'], { cwd: root, encoding: 'utf8', windowsHide: true })
   const host = /^host: (.+)$/m.exec(toolchain.stdout ?? '')?.[1].trim()
   if (!host) throw new Error('Could not resolve the Rust host target.')
@@ -32,6 +36,7 @@ function buildNativeHelper({ name, executable, buildDirectory }) {
   const resolved = new Set(metadata.resolve.nodes.map((node) => node.id))
   const licenses = join(buildDirectory, 'licenses')
   const expected = new Set()
+  const stagedAt = new Date()
   mkdirSync(licenses, { recursive: true })
   for (const dependency of metadata.packages.filter((item) => item.source && resolved.has(item.id))) {
     const source = dirname(dependency.manifest_path)
@@ -42,6 +47,9 @@ function buildNativeHelper({ name, executable, buildDirectory }) {
       const name = dependency.name + '-' + dependency.version + '-' + file.name
       expected.add(name)
       copyFileSync(join(source, file.name), join(licenses, name))
+      // Some crates.io tarballs carry 1970s timestamps, which the update ZIP
+      // (Compress-Archive) cannot store. The notice's date means nothing.
+      utimesSync(join(licenses, name), stagedAt, stagedAt)
     }
   }
   for (const entry of readdirSync(licenses, { withFileTypes: true })) {
@@ -56,6 +64,8 @@ function buildNativeHelper({ name, executable, buildDirectory }) {
 function buildNativeHelpers() {
   buildNativeHelper(backupHelper)
   buildNativeHelper(profileHelper)
+  buildNativeHelper(agentHelper)
+  if (process.platform === 'win32') buildNativeHelper(updaterHelper)
 }
 
 if (require.main === module) {
@@ -67,4 +77,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { buildNativeHelpers, backupHelper, profileHelper }
+module.exports = { buildNativeHelpers, buildNativeHelper, backupHelper, profileHelper, agentHelper, updaterHelper }

@@ -24,7 +24,7 @@ if (!scope.__tfvContent) {
       case 'page:state':
         return { ...page.state }
       case 'page:selection':
-        void popup.show(command.text, command.target, command.targets)
+        void popup.show(command.text, command.target, command.sources, command.targets)
         return { shown: true }
       case 'page:offer':
         void popup.offerPage(command.source, command.target, command.targets, () => page.translate(command.source, command.target, command.displayMode))

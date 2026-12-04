@@ -47,6 +47,7 @@ export function useTabRetentionController({
 } {
   const updateTabLifecycles = useBrowserStore((state) => state.updateTabLifecycles)
   const setKeepAwakeTabIds = useBrowserStore((state) => state.setKeepAwakeTabIds)
+  const agentAwakeTabIds = useBrowserStore((state) => state.agentAwakeTabIds)
   const [ramClock, setRamClock] = useState(() => Date.now())
   const [actualWorkingSetMb, setActualWorkingSetMb] = useState(0)
   const [mediaActiveTabIds, setMediaActiveTabIds] = useState<Set<ID>>(() => new Set())
@@ -155,8 +156,9 @@ export function useTabRetentionController({
         (mediaActiveTabIds.has(tab.id) || captureActiveTabIds.has(tab.id) || (tab.lifecycle !== 'discarded' && isLikelyCallUrl(tab.url)))
       ) protectedIds.add(tab.id)
     }
+    for (const id of agentAwakeTabIds) protectedIds.add(id)
     return protectedIds
-  }, [captureActiveTabIds, mediaActiveTabIds, retentionTabs])
+  }, [agentAwakeTabIds, captureActiveTabIds, mediaActiveTabIds, retentionTabs])
 
   const appliedCallProtectionRef = useRef<Set<ID> | null>(null)
   useEffect(() => {
@@ -206,7 +208,7 @@ export function useTabRetentionController({
   const retainedWebTabIds = useMemo(() => {
     const webCandidates = retentionTabs.filter((tab) => !isInternalUrl(tab.url))
     if (!hibernateInactiveTabs) return new Set(webCandidates
-      .filter((tab) => isTabRetainedWithoutAutomaticHibernation(tab, visibleIdSet))
+      .filter((tab) => agentAwakeTabIds.includes(tab.id) || isTabRetainedWithoutAutomaticHibernation(tab, visibleIdSet))
       .map((tab) => tab.id))
     const releasedAt = releasedAtRef.current
     return planRetainedTabIds({
@@ -224,7 +226,7 @@ export function useTabRetentionController({
         ? Math.ceil((actualWorkingSetMb - effectiveRam.ramLimitMb) / 384)
         : 0
     })
-  }, [actualWorkingSetMb, callProtectedTabIds, effectiveRam, hibernateInactiveTabs, ramClock, ramSettings.keepPinnedTabsAwake, retentionTabs, visibleIdSet, visibleIds])
+  }, [actualWorkingSetMb, agentAwakeTabIds, callProtectedTabIds, effectiveRam, hibernateInactiveTabs, ramClock, ramSettings.keepPinnedTabsAwake, retentionTabs, visibleIdSet, visibleIds])
 
   const webTabs = useMemo(
     () => tabs
