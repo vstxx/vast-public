@@ -28,42 +28,49 @@ Vast combines Chromium page rendering through Electron with a React application 
 
 ## Download
 
-Windows x64 is the current release-supported target. Published installers and portable builds are available on the [Releases](https://github.com/vstxx/vast-public/releases) page.
+The [latest Direct release](https://github.com/vstxx/vast-public/releases/latest) includes the Windows x64 installer and Portable build, plus the Linux x64 AppImage. Get the right package from the [download page](https://vastbrowser.com/releases).
 
-The current stable Direct release is [Vast 0.5.5](https://github.com/vstxx/vast-public/releases/tag/v0.5.5). Direct installs on 0.4.3 and later update to 0.5.5 through `stable-v2.yml`; installs on 0.4.2 require a one-time manual upgrade. 0.5.4 was withdrawn on its release day and replaced by 0.5.5. Vast 0.5.5 is also available in [Microsoft Store](https://apps.microsoft.com/detail/9MTWRJCKMDTX) (Store package 1.2.13.0), which delivers its own updates.
+| Package | Install and update |
+| --- | --- |
+| Windows installer | Run `Vast-Setup-<version>.exe`. Installed Direct copies from 0.4.3 onward update automatically. On 0.4.2, run the current installer or standalone updater once. |
+| Windows Portable | Close Vast, replace `Vast-<version>-Portable.exe`, and keep the existing `Vast Data` folder. |
+| Linux AppImage | Run `Vast-<version>-x86_64.AppImage`. Vast updates it in place when it can write to the file and its folder. |
+| Microsoft Store | Install and update through the [Store listing](https://apps.microsoft.com/detail/9MTWRJCKMDTX). Store releases have their own rollout. |
 
-For most users, use `Vast-Setup-<version>.exe`. The portable build is named `Vast-<version>-Portable.exe`. Other release assets are used by the updater, integrity verification, or third-party source-compliance process.
+The 1.2.4 Windows Direct installer, Portable build, and standalone updater are unsigned. Windows may show **Unknown publisher** or a SmartScreen warning. Compare the SHA-256 of your download with the matching release checksum before running it. [Installation, updates, and verification](https://docs.vastbrowser.com/get-started/installation-and-updates/)
 
-Always read the signature note attached to the specific release. Some direct Vast releases are intentionally distributed without Authenticode signing; Windows can therefore show an **Unknown publisher** or SmartScreen warning. Official releases include checksums and provenance metadata so the downloaded bytes can be verified independently.
+## Upgrading from 1.1.0 to 1.2.4
+
+Your existing profile carries over. If you saved website passwords in 1.1.0, go to **Settings → Security → Website passwords from Vast 1.1** and export them. Import the CSV into your password-manager extension, verify the import, and delete the unencrypted CSV. Vast still remembers HTTP Basic and Digest credentials through its own sign-in dialog. [Password migration guide](https://docs.vastbrowser.com/labs/password-manager/)
+
+Vast 1.2.4 also adds **Delete browsing data**, **Clear when Vast closes**, per-workspace history modes, and shared download settings for pages and PDFs. A prepared Windows Direct update now installs on quit. [Vast 1.2.4 release notes](https://docs.vastbrowser.com/releases/1-2-4/)
 
 ## Privacy
 
 Vast stores normal browser and product data locally. It does not collect browsing telemetry.
 
-When Vast Relay is enabled for a build, its bounded operational check-in contains only a random installation UUID, the running Vast version, and a cumulative launch count. Relay derives first-seen and last-seen timestamps server-side. It does **not** receive visited URLs, searches, tabs, history, bookmarks, account identity, hardware fingerprints, extension activity, or message-interaction events.
+When Vast Relay is enabled for a build, its bounded operational check-in contains a random installation UUID, the running Vast version, a cumulative launch count, and an instance type (packaged, development, test, or unknown for older clients). Relay derives first-seen and last-seen timestamps server-side. It does **not** receive visited URLs, searches, tabs, history, bookmarks, account identity, hardware fingerprints, extension activity, or message-interaction events.
 
 The complete model is documented in [docs/PRIVACY.md](docs/PRIVACY.md).
 
 ## Project status
 
-Vast is under active development. Windows x64 is the continuously exercised release target. macOS and Linux targets exist in the Electron configuration, but they are not currently release-supported or continuously verified.
+Windows x64 is the primary tested release target. The Linux x64 AppImage uses standard Electron. The patched extension runtime and Video & Audio are Windows-only. [Linux installation and updates](docs/LINUX.md)
 
-Fresh onboarding presents the individual Labs features as selected. Current Labs surfaces include Video & Audio, Network Devices, Automation, Advanced Diagnostics, and Spoofing. Each Labs feature has its own local gate; the generic settings fallback remains fail closed, and the global `labs.enabled` setting does not grant access by itself. Turning an individual feature off hides and blocks it without deleting its local data.
+Browse the Chrome Web Store on the patched runtime and use **Install in Vast**, or install from a listing URL in Extensions. For older Manifest V2 extensions that block web requests, use a Manifest V3 version where available. Compatibility varies by extension and workflow. [Extensions guide](https://docs.vastbrowser.com/extensions/extensions/)
 
-The Chrome Web Store can be browsed inside Vast, with installs through the browser-owned **Install in Vast** button or a pasted listing URL. Manifest V2 extensions that block web requests stay installed but are not loaded on the current browser engine. Vast's built-in Password Manager is retired; external password manager extensions have smoke-test evidence only, so full compatibility is not claimed.
+Vast Labs features have individual switches. Setup offers Video & Audio, Network Devices, Automation, Advanced Diagnostics, and Spoofing. Agentic Use starts off and requires enabling it in Settings and approving a session in Vast. [Vast Labs](https://docs.vastbrowser.com/labs/vast-labs/)
 
-The repository also contains an experimental Chromium-port overlay under `chromium-port/`. It is a separate engineering track and is not the desktop package distributed from current releases.
-
-See [docs/FEATURE_STATUS.md](docs/FEATURE_STATUS.md) for the maintained product-surface summary and [ROADMAP.md](ROADMAP.md) for current engineering direction.
+The experimental Chromium-port overlay lives under `chromium-port/`. Current desktop releases use Electron. [Feature status](docs/FEATURE_STATUS.md) → [Roadmap](ROADMAP.md)
 
 ## Develop locally
 
 Prerequisites:
 
-- Node.js compatible with the version used by CI
-- npm
+- Node.js 24 and npm
+- Rust and Cargo 1.85 or newer, plus the native linker for the target OS
 - Python 3 for Video & Audio development
-- Windows and .NET 8 for updater integration tests or Windows packaging
+- Windows and PowerShell for updater integration tests or Windows packaging. The public release workflows also install .NET 8.
 
 Install locked dependencies:
 
@@ -78,6 +85,8 @@ Run the application:
 ```bash
 npm run dev
 ```
+
+`npm run dev` starts this checkout on the approved patched Electron runtime prepared by `scripts/prepare-patched-electron-dist.cjs` (override with `VAST_PATCHED_ELECTRON_DIST`). `npm run dev:stock` starts it on the npm Electron instead.
 
 Build without producing an installer:
 

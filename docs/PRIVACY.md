@@ -27,6 +27,12 @@ Relay test cleanup is allowed only for records whose stored `instance_kind` is
 exactly `test`. Cleanup must never infer test status from an ID, age, version,
 launch count, or other heuristic.
 
+## Browsing data on this device
+
+**Settings → Privacy → Workspace history** controls which visits Vast records and displays in the active workspace. Off and Cover history pause recording and keep existing visits. Cover history shows generated visits in the local History panel. Websites and networks can still observe activity.
+
+Use **Delete browsing data** to remove selected data across workspaces, including matching records in Vast's automatic recovery copies. Cookies, site storage, cached files, and site permissions apply to all time. Use **Clear when Vast closes** to remove selected data on each exit. Vast retries the selected cleanup before restoring pages after an unclean exit. [Privacy controls](https://docs.vastbrowser.com/privacy/privacy-controls-reference/)
+
 ## Extensions Hub
 
 The Extensions Hub is a separate publisher and distribution service. It

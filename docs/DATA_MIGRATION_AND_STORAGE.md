@@ -84,17 +84,18 @@ Website session continuity is handled explicitly:
 - Existing installs that used Electron's default session are migrated once into `Partitions/vast-default` before Chromium opens its databases.
 - Missing stores such as cookies, local storage, IndexedDB, service workers, and workspace partitions are copied without overwriting stores already created in the target partition.
 - If both old and new cookie stores contain data, missing cookies are merged through Electron's cookie API and current target cookies win.
-- Before an in-app update restart, every known persistent session flushes DOM storage and its cookie store. An updater restart does not run the optional clear-on-exit privacy cleanup.
+- On Windows, Vast closes and flushes profile and session storage before handing off a prepared update. The normal shutdown runs any configured **Clear when Vast closes** cleanup, including during **Restart and update**.
 - Standalone updater backups treat `ProfileStorage/`, the default Chromium stores, and `Partitions/` as critical profile data.
 - The updater addresses its pre-update backup and copy operations through `\\?\` extended-length paths, so profiles nested deeper than the classic 260-character Windows path limit are backed up and restored correctly.
 
 ## Machine-Bound And Sensitive Data
 
+- Website form passwords saved in 1.1.0 can be exported from **Settings → Security**. Import the CSV into an extension, verify the import, and delete the unencrypted export. [Password migration guide](https://docs.vastbrowser.com/labs/password-manager/)
 - Website sessions/cookies: Chromium profile state is included where present, but website login sessions are not guaranteed to transfer across computers or OS accounts.
 - `integrations.json`: can contain local provider credentials. If present, keep backups private.
 
-## Known 0.2.7 Limits
+## Migration limits
 
 - Import currently uses the safe "import into a new data directory and restart" path. In-place replacement and merge modes are not exposed yet.
-- A first-launch data directory wizard is not implemented in 0.2.7; users can choose the app install path in the installer and choose/migrate the data path in Settings.
+- Choose the application install path in the Windows installer and the profile path in **Settings → Data**.
 - Website session portability depends on OS/browser encryption behavior and should not be presented as guaranteed.

@@ -60,4 +60,4 @@ echo 'kernel.apparmor_restrict_unprivileged_userns=0' | sudo tee /etc/sysctl.d/6
 
 ## Extensions on Linux
 
-The Linux build uses the standard Electron runtime. Vast's patched runtime, which provides full Chrome Web Store compatibility for extensions such as password managers, is currently built for Windows only. On Linux, extensions run with standard Electron extension support.
+The Linux build uses the standard Electron runtime. Vast's patched extension runtime is built for Windows x64. Extension compatibility on Linux depends on the APIs each extension uses. On Linux, extensions run with standard Electron extension support.

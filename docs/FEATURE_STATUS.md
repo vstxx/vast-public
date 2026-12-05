@@ -10,35 +10,31 @@ This document describes the current product boundaries at a high level. Detailed
 - Settings, editable shortcuts, privacy controls, site-data review, Focus Reader, PDF viewing, and local notes
 - Command palette and browser/search shortcuts
 - Chromium-compatible extensions, local `.vext` packages, and Vast Extensions Hub packages
-- Export/import, storage backups, diagnostics, and updater/release verification support
+- Export/import, SQLite profile storage, recovery backups, and updater/release verification
+- Per-workspace history modes, configurable browsing-data deletion and clear-on-exit, and download destination controls for web and PDF downloads
+- Saved HTTP Basic and Digest sign-ins in Settings → Security. Website form passwords use extensions. [Migration from 1.1.0](https://docs.vastbrowser.com/labs/password-manager/)
 
 ## Optional Labs surface
 
-Labs is disabled on fresh profiles and requires explicit local opt-in. Individual Labs surfaces remain separately gated.
+Vast Labs features have individual switches. Fresh setup offers Video & Audio, Network Devices, Automation, Advanced Diagnostics, and Spoofing. Agentic Use starts off and requires a separate opt-in and approval for a local session.
 
-- Video & Audio
-- Network Devices
-- Automation
-- Advanced Diagnostics
-- Spoofing tools
-
-Disabling a Labs feature hides and blocks its active surface but does not silently delete the user's local data.
+Turning a Labs feature off hides and blocks its active surface while retaining its local data. [Vast Labs guide](https://docs.vastbrowser.com/labs/vast-labs/)
 
 ## Data and privacy
 
 Normal Vast product data is local to the selected profile/data root. Vast does not collect browsing telemetry.
 
-When Relay is enabled, its operational check-in is limited to a random installation UUID, running Vast version, and cumulative launch count. Relay derives first-seen and last-seen timestamps and does not receive browsing history, URLs, searches, tabs, bookmarks, account identity, hardware fingerprints, or message-interaction events.
+When Relay is enabled, its operational check-in is limited to a random installation UUID, running Vast version, cumulative launch count, and instance type. Relay derives first-seen and last-seen timestamps and does not receive browsing history, URLs, searches, tabs, bookmarks, account identity, hardware fingerprints, or message-interaction events.
 
 See [PRIVACY.md](PRIVACY.md) and [DATA_MIGRATION_AND_STORAGE.md](DATA_MIGRATION_AND_STORAGE.md).
 
 ## Distribution support
 
-Windows x64 is the current release-supported and continuously exercised target. Direct installer/portable packages and Microsoft Store packaging use different update/signing boundaries and separate profile roots; users can explicitly transfer data via full export/import.
+Direct releases ship a Windows x64 installer and Portable build, and a [Linux x64 AppImage](LINUX.md). Windows uses Vast's patched Electron runtime. Linux uses standard Electron. The patched extension runtime and Video & Audio are Windows-only.
 
-macOS and Linux build targets exist in configuration but are not currently release-supported or continuously verified.
+Windows Direct updates apply on quit. Portable updates replace the executable, writable AppImages update in place, and the Microsoft Store manages its own updates. Installed Direct, Store, and Portable use separate default profile roots. Use full export/import to transfer data between them. [Installation and updates](https://docs.vastbrowser.com/get-started/installation-and-updates/)
 
-The `chromium-port/` tree is experimental engineering work and is not the current distributed desktop implementation.
+The distributed desktop app uses Electron. The `chromium-port/` tree is an experimental upstream Chromium port.
 
 ## Known limits
 
